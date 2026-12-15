@@ -10,7 +10,7 @@
 const MAX_TEXT = 60000;        // 入参文本上限（字符）
 const MAX_BATCH = 4000;        // 每批送模型的候选文本上限（≤20000；取小值控制单次生成时长，避免网关超时）
 const MAX_BATCHES = 3;         // 最多分批数
-const MAX_TOKENS = 2000;       // 模型输出上限（避免长输出触发网关 504 / JSON 截断）
+const MAX_TOKENS = 2500;       // 模型输出上限（配合每批≤12条，避免长输出触发网关 504 / JSON 截断）
 const TIMEOUT_MS = 25000;      // 单批调用超时
 
 const KEYWORDS = ('资格 资质 业绩 注册资本 证书 建造师 安全生产许可证 社保 财务 信用 失信 联合体 分包 ' +
@@ -89,6 +89,7 @@ const SYSTEM_PROMPT = [
   'risk_level 取 red/yellow/green；confidence 取 0~1；is_starred/needs_human_review 取布尔。',
   'threshold/deadline 无则填 null；requirement 用一句话写清投标人必须做到什么（含具体数值/时点/份数）。',
   '只抽取文本中明确写出的要求，不要用常识补全。',
+  '每批最多输出 12 条最重要的条款（优先废标/否决/无效级），务必输出完整闭合的 JSON 数组，控制长度避免被截断。',
 ].join('\n');
 
 async function callGateway(env, batchText) {
