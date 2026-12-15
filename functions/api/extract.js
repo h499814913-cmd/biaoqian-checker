@@ -8,7 +8,7 @@
  */
 
 const MAX_TEXT = 60000;        // 入参文本上限（字符）
-const MAX_BATCH = 4000;        // 每批送模型的候选文本上限（≤20000；取小值控制单次生成时长，避免网关超时）
+const MAX_BATCH = 3500;        // 每批送模型的候选文本上限（≤20000；取小值控制单次生成时长，避免网关超时）
 const MAX_BATCHES = 3;         // 最多分批数
 const MAX_TOKENS = 2500;       // 模型输出上限（配合每批≤12条，避免长输出触发网关 504 / JSON 截断）
 const TIMEOUT_MS = 25000;      // 单批调用超时
@@ -35,6 +35,8 @@ function json(data, status) {
 function norm(s) {
   return String(s == null ? '' : s).replace(/\s+/g, '');
 }
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 /** 规则筛候选句段：按章节标题切分 + 关键词过滤，保留章节名，去重。 */
 function pickCandidates(text) {
@@ -99,7 +101,7 @@ async function callGateway(env, batchText) {
     catch (e) {
       lastErr = e;
       const m = String(e && e.message || e);
-      if (attempt === 0 && /504|502|503|abort|timeout/i.test(m)) continue; // 瞬时网关错误重试一次
+      if (attempt === 0 && /504|502|503|abort|timeout|empty_content/i.test(m)) { await sleep(1500); continue; } // 瞬时网关错误/空响应退避重试一次
       throw e;
     }
   }
@@ -279,6 +281,7 @@ export async function onRequestPost(context) {
     let batchErrors = 0;
 
     for (let i = 0; i < batches.length; i++) {
+      if (i > 0) await sleep(1200); // 批次间隔，避免网关限流导致空响应
       let content;
       try {
         content = await callGateway(env, batches[i]);
