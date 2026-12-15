@@ -198,7 +198,7 @@
       '<div class="card-head"><span class="cid">' + esc(c.id) + '</span>' + badges + '</div>' +
       '<p class="req">' + esc(c.requirement) + '</p>' +
       '<p class="mat"><b>需备材料：</b>' + esc(c.materials) + '</p>' +
-      '<p class="loc"><b>出处：</b>' + esc(c.locator) + '（出处页：null）</p>' +
+      '<p class="loc"><b>出处：</b>' + esc(c.locator) + '</p>' +
       '<details class="quote"' + (state.expandAll ? ' open' : '') + '><summary>原文引用</summary><blockquote>' + esc(c.quote) + '</blockquote></details>' +
       '<details class="basis"' + (state.expandAll ? ' open' : '') + '><summary>判定依据</summary><blockquote>' + esc(c.basis) + '</blockquote></details>' +
       note +
@@ -348,7 +348,7 @@
       if (c.hr) tags.push('需人工确认');
       out.push('- [' + (set[c.id] ? 'x' : ' ') + '] **' + c.id + '**（' + tags.join('·') + '）' + c.requirement);
       out.push('  - 需备材料：' + c.materials);
-      out.push('  - 出处：' + c.locator + '（出处页：null）');
+      out.push('  - 出处：' + c.locator);
       out.push('  - 原文：' + c.quote);
     });
     return out.join('\n');
