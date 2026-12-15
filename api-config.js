@@ -4,4 +4,4 @@
  *   window.BIAOQIAN_API_URL = 'https://service-xxxxxx.gz.apigw.tencentcs.com/release/extract';
  * 该值仅为接口地址，不含任何密钥；AI 网关密钥只配置在 SCF 环境变量中。
  */
-window.BIAOQIAN_API_URL = '';
+window.BIAOQIAN_API_URL = 'https://1561175774-5yppjuwp8d.ap-guangzhou.tencentscf.com';
