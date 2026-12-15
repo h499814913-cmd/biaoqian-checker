@@ -208,6 +208,9 @@
     var badges = '<span class="badge risk ' + c.risk + '">' + RISK_CN[c.risk] + '</span>';
     if (c.substantive) badges += '<span class="badge subst" title="判定标记，非原文符号">实质性</span>';
     if (c.hr) badges += '<span class="badge hr">需人工确认</span>';
+    var av = assessBadges[c.id];
+    if (av === 'unmet') badges += '<span class="badge assess-fail">体检不通过</span>';
+    else if (av === 'met') badges += '<span class="badge assess-pass">体检通过</span>';
     var note = c.note ? '<p class="note">说明：' + esc(c.note) + '</p>' : '';
     var open = state.expandAll ? ' open' : '';
     var chev = '<svg class="ic chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
@@ -275,6 +278,7 @@
     state.filter = 'all';
     state.q = '';
     $('searchInput').value = '';
+    resetAssessView();
     renderSwitch(); renderInfo(); renderStats(); renderTabs();
     renderProgress(); renderList();
     window.scrollTo({ top: 0 });
@@ -432,6 +436,23 @@
   var upMode = 'ai';        // 'ai' | 'local'
   var maskMaps = {};        // projKey -> { placeholder: original }
   var pendingSend = null;   // 待确认发送的脱敏 payload
+  var assessBadges = {};    // clause_id -> 体检 verdict（用于卡片徽章）
+  var assessAssumptions = [];
+  var assessProfile = null;
+  var lastAssess = null;
+  var ASSESS_MATERIALS = ['营业执照', '资质证书', '安全生产许可证', '信用承诺函', '财务状况', '社保证明', '业绩证明', '联合体协议'];
+  var EXAMPLE_PROFILE = {
+    qual: '市政公用工程施工总承包 三级', cert: '市政二级建造师、B证',
+    perfCount: 1, perfNote: '近3年完成1项类似市政供水工程', price: 14000000,
+    materials: ['营业执照', '资质证书', '安全生产许可证', '财务状况', '社保证明', '业绩证明'],
+    matOther: '', extra: ''
+  };
+  var WHAT_IFS = [
+    { label: '补齐全部材料', assumption: '假设已补齐全部要求材料（含投标保证金企业信用承诺函、信用承诺函等所有承诺函与证明）' },
+    { label: '报价降到限价内', assumption: '假设拟投标报价已降至最高投标限价以内' },
+    { label: '换有对应证书的项目经理', assumption: '假设已更换为具备招标要求对应证书的项目经理与安全员' },
+    { label: '组成联合体', assumption: '假设已按要求组成联合体并签订联合体协议，牵头人符合规定' }
+  ];
 
   function loadScript(src) {
     return new Promise(function (res, rej) {
@@ -886,6 +907,192 @@
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
   }
 
+  /* ---------- 投标体检（action=assess） ---------- */
+  function findClause(id) {
+    var cs = project().clauses;
+    for (var i = 0; i < cs.length; i++) { if (cs[i].id === id) return cs[i]; }
+    return null;
+  }
+  function collectForm() {
+    var mats = [];
+    document.querySelectorAll('#afMats input[type=checkbox]').forEach(function (cb) { if (cb.checked) mats.push(cb.value); });
+    return {
+      qual: $('afQual').value.trim(), cert: $('afCert').value.trim(),
+      perfCount: Number($('afPerfCount').value) || 0, perfNote: $('afPerfNote').value.trim(),
+      price: Number($('afPrice').value) || 0, materials: mats,
+      matOther: $('afMatOther').value.trim(), extra: $('afExtra').value.trim()
+    };
+  }
+  function fillForm(p) {
+    $('afQual').value = p.qual || '';
+    $('afCert').value = p.cert || '';
+    $('afPerfCount').value = p.perfCount != null ? p.perfCount : '';
+    $('afPerfNote').value = p.perfNote || '';
+    $('afPrice').value = p.price != null ? p.price : '';
+    document.querySelectorAll('#afMats input[type=checkbox]').forEach(function (cb) { cb.checked = (p.materials || []).indexOf(cb.value) !== -1; });
+    $('afMatOther').value = p.matOther || '';
+    $('afExtra').value = p.extra || '';
+  }
+  function openAssessForm(p) {
+    if (p) fillForm(p);
+    var eb = $('assessError'); eb.hidden = true; eb.textContent = '';
+    $('assessModal').hidden = false;
+  }
+  function resetAssessView() {
+    assessBadges = {}; lastAssess = null; assessAssumptions = [];
+    var r = $('assessResult'); if (r) r.hidden = true;
+    renderWhatIfChips();
+  }
+  function setAssessLoading(on) {
+    var b = $('btnAssessRun');
+    if (b) { b.disabled = on; b.textContent = on ? '体检中…' : '开始体检'; }
+    var rt = $('btnAssessRetry'); if (rt) rt.disabled = on;
+    document.querySelectorAll('#whatIfChips button').forEach(function (x) { x.disabled = on; });
+  }
+  function renderWhatIfChips() {
+    var box = $('whatIfChips'); if (!box) return;
+    box.innerHTML = '';
+    WHAT_IFS.forEach(function (w, idx) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = w.label;
+      if (assessAssumptions.indexOf(w.assumption) !== -1) b.classList.add('on');
+      b.addEventListener('click', function () {
+        var i = assessAssumptions.indexOf(w.assumption);
+        if (i === -1) assessAssumptions.push(w.assumption); else assessAssumptions.splice(i, 1);
+        renderWhatIfChips();
+        runAssess();
+      });
+      box.appendChild(b);
+    });
+  }
+  function scrollToClause(id) {
+    state.filter = 'all'; state.q = ''; $('searchInput').value = '';
+    renderStats(); renderTabs(); renderList();
+    var guard = 0;
+    while (!document.querySelector('#list .card[data-id="' + id + '"]') && state.rendered < state.filtered.length && guard < 60) { renderChunk(); guard++; }
+    var card = document.querySelector('#list .card[data-id="' + id + '"]');
+    if (card) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      card.classList.add('highlight');
+      setTimeout(function () { card.classList.remove('highlight'); }, 2200);
+    }
+  }
+  var VERDICT_LABEL = { pass: '初判通过', conditional: '初判有条件通过', fail: '初判未通过', unknown: '初判不明' };
+  function renderAssessResult(data) {
+    var prev = lastAssess;
+    var items = data.items || [];
+    var unmet = items.filter(function (i) { return i.verdict === 'unmet'; }).length;
+    var manual = items.filter(function (i) { return i.verdict === 'manual' || i.verdict === 'unknown'; }).length;
+    assessBadges = {};
+    items.forEach(function (i) { assessBadges[i.clause_id] = i.verdict; });
+    renderList();
+    $('verdictCard').className = 'verdict-card v-' + data.verdict;
+    $('verdictBadge').textContent = VERDICT_LABEL[data.verdict] || data.verdict;
+    $('verdictCount').textContent = '体检 ' + (data.assessedCount || items.length) + ' 条 · 不通过 ' + unmet + ' · 待核 ' + manual;
+    $('verdictSummary').textContent = data.summary || '';
+    var SL = { pass: '通过', fail: '未过', manual: '待人工', na: '不适用' };
+    var sb = $('assessStages'); sb.innerHTML = '';
+    (data.stages || []).forEach(function (s) {
+      var d = document.createElement('div'); d.className = 'stage-card';
+      d.innerHTML = '<div class="stage-name">' + esc(s.name) + '</div><span class="stage-status s-' + esc(s.status) + '">' + (SL[s.status] || esc(s.status)) + '</span><p class="stage-note">' + esc(s.note || '') + '</p>';
+      sb.appendChild(d);
+    });
+    var gl = $('assessGaps'); gl.innerHTML = '';
+    var gaps = items.filter(function (i) { return i.verdict !== 'met'; });
+    var GL = { unmet: '不通过', manual: '待人工', unknown: '待核' };
+    if (!gaps.length) gl.innerHTML = '<li class="gap-empty">未发现明显缺口（仍请逐条人工核对原文）。</li>';
+    else gaps.forEach(function (i) {
+      var c = findClause(i.clause_id);
+      var li = document.createElement('li');
+      li.innerHTML = '<div class="gap-head"><button type="button" class="gap-id" data-id="' + esc(i.clause_id) + '">' + esc(i.clause_id) + '</button><span class="gap-verdict ' + esc(i.verdict) + '">' + (GL[i.verdict] || esc(i.verdict)) + '</span></div>' +
+        '<p class="gap-req">' + esc(c ? c.requirement : i.clause_id) + '</p>' +
+        (i.gap ? '<p class="gap-line"><b>缺口：</b>' + esc(i.gap) + '</p>' : '') +
+        (i.action ? '<p class="gap-line"><b>建议：</b>' + esc(i.action) + '</p>' : '');
+      gl.appendChild(li);
+    });
+    var fl = $('assessFix'); fl.innerHTML = '';
+    var fixes = data.fix_plan || [];
+    if (!fixes.length) fl.innerHTML = '<li>暂无补正建议。</li>';
+    else fixes.forEach(function (f) {
+      var li = document.createElement('li');
+      li.innerHTML = '<span class="fix-change">' + esc(f.change) + '</span><span class="fix-effort">投入' + esc(f.effort) + '</span>' +
+        (f.effect ? '<div class="gap-line">' + esc(f.effect) + '</div>' : '') +
+        (f.clauses && f.clauses.length ? '<div class="fix-clauses">涉及：' + f.clauses.map(esc).join('、') + '</div>' : '');
+      fl.appendChild(li);
+    });
+    renderWhatIfChips();
+    var dl = $('assessDelta');
+    if (prev) {
+      dl.textContent = '相比上次：' + (VERDICT_LABEL[prev.verdict] || prev.verdict) + ' → ' + (VERDICT_LABEL[data.verdict] || data.verdict) +
+        '，不通过 ' + prev.unmet + ' → ' + unmet + ' 项' + (unmet < prev.unmet ? '（有改善）' : unmet > prev.unmet ? '（风险增加）' : '');
+      dl.hidden = false;
+    } else dl.hidden = true;
+    var wb = $('assessWarnings');
+    if (data.warnings && data.warnings.length) { wb.textContent = '提示：' + data.warnings.join('；'); wb.hidden = false; } else wb.hidden = true;
+    lastAssess = { verdict: data.verdict, unmet: unmet };
+    $('assessResult').hidden = false;
+    $('assessResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  async function runAssess() {
+    var p = project();
+    var profile = assessProfile || collectForm();
+    setAssessLoading(true);
+    try {
+      var clauses = p.clauses.map(function (c) { return { id: c.id, risk: c.risk, requirement: c.requirement, materials: c.materials, locator: c.locator, quote: c.quote }; });
+      var res = await fetch(API_URL, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'assess', profile: profile, clauses: clauses, project: { title: p.title, meta: p.meta }, assumptions: assessAssumptions })
+      });
+      var data = await res.json().catch(function () { return null; });
+      if (!res.ok || !data || !data.ok) {
+        var d = data && data.detail ? data.detail : ('HTTP ' + res.status);
+        throw new Error((data && data.error ? data.error + '：' : '') + d);
+      }
+      $('assessModal').hidden = true;
+      renderAssessResult(data);
+    } catch (e) {
+      var msg = String(e && e.message || e);
+      if (navigator.onLine === false) msg = '当前离线，投标体检需要联网；预置条款仍可浏览';
+      if (!$('assessModal').hidden) { var eb = $('assessError'); eb.textContent = msg; eb.hidden = false; }
+      else toast('体检失败：' + msg);
+    } finally { setAssessLoading(false); }
+  }
+  function wireAssess() {
+    var mats = $('afMats');
+    if (mats) {
+      mats.innerHTML = '';
+      ASSESS_MATERIALS.forEach(function (m) {
+        var lab = document.createElement('label');
+        lab.innerHTML = '<input type="checkbox" value="' + esc(m) + '"> ' + esc(m);
+        mats.appendChild(lab);
+      });
+    }
+    $('btnAssess').addEventListener('click', function () { openAssessForm(assessProfile); });
+    $('btnAssessExample').addEventListener('click', function () {
+      if (state.proj !== 'A') switchProject('A');
+      assessAssumptions = []; lastAssess = null; renderWhatIfChips();
+      assessProfile = JSON.parse(JSON.stringify(EXAMPLE_PROFILE));
+      openAssessForm(assessProfile);
+    });
+    $('btnAssessClose').addEventListener('click', function () { $('assessModal').hidden = true; });
+    $('assessModal').addEventListener('click', function (e) { if (e.target === this) this.hidden = true; });
+    $('btnAssessRun').addEventListener('click', function () {
+      var p = collectForm();
+      if (!p.qual && !p.cert && !p.price && !p.materials.length && !p.perfCount && !p.extra && !p.matOther) {
+        var eb = $('assessError'); eb.textContent = '请至少填写一项企业条件'; eb.hidden = false; return;
+      }
+      assessProfile = p;
+      runAssess();
+    });
+    $('btnAssessRetry').addEventListener('click', function () { openAssessForm(assessProfile); });
+    $('assessGaps').addEventListener('click', function (e) {
+      var b = e.target.closest('.gap-id');
+      if (b) scrollToClause(b.getAttribute('data-id'));
+    });
+    renderWhatIfChips();
+  }
+
   /* ---------- PWA ---------- */
   function initPWA() {
     // 注册 Service Worker：仅 http/https（file:// 不注册），失败静默不影响页面
@@ -939,6 +1146,7 @@
     $('btnClearData').addEventListener('click', clearLocalData);
     wireUpload();
     wireExportMenu();
+    wireAssess();
     initPWA();
     window.addEventListener('beforeprint', beforePrint);
     window.addEventListener('afterprint', afterPrint);

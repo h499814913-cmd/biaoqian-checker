@@ -308,6 +308,141 @@ async function runExtract(text, filename, env) {
   return { status: 200, payload: { ok: true, filename: filename, clauseCount: merged.length, clauses: merged, warnings: warnings } };
 }
 
+/* ---------- 投标体检（action=assess，模拟评标，单次调用） ---------- */
+
+const ASSESS_VERDICTS = ['pass', 'conditional', 'fail', 'unknown'];
+const ASSESS_STAGE_STATUS = ['pass', 'fail', 'manual', 'na'];
+const ASSESS_ITEM_VERDICTS = ['met', 'unmet', 'manual', 'unknown'];
+const MAX_ASSESS_CLAUSES = 30;   // 控制单次输入规模，风险优先选取，避免网关超时/输出截断
+
+const ASSESS_SYSTEM_PROMPT = [
+  '你是投标可行性体检器（模拟评标）。根据企业条件 profile 与招标文件条款 clauses，按形式评审/资格评审/响应性评审三关判断企业能否通过。',
+  '只输出一个严格 JSON 对象，不要任何解释文字、不要 markdown 代码块。字段：',
+  'verdict: pass|conditional|fail|unknown（总体初判）；summary: ≤60字结论；',
+  'stages: 恰好3个元素，name 依次为"形式评审""资格评审""响应性评审"，status: pass|fail|manual|na，note 简短；',
+  'items: 数组，每项 {clause_id, verdict: met|unmet|manual|unknown, reason, gap, action, confidence(0~1)}；',
+  'fix_plan: 数组，每项 {change(最小改动), effect(能解决什么), clauses(涉及clause_id数组), effort: 低|中|高}；warnings: 字符串数组。',
+  '规则：',
+  '- clause_id 必须取自输入 clauses 中存在的 id，严禁编造条款或 id。',
+  '- 报价 vs 最高限价：从 project.meta 或 clauses 解析限价数值，能拿到就直接比较，报价超过限价判 unmet；拿不到限价数值则相关判定标 manual，不要臆测。',
+  '- 资质/人员证书/业绩/材料：按 profile 与条款比较，明确缺或不满足判 unmet；信息不足以判断判 manual 或 unknown，不要硬判。',
+  '- 只输出关键判定（优先 unmet/manual/unknown），items 总数不超过 15 条，reason/gap/action 各≤40字，控制长度避免被截断。',
+  '- 不承诺一定中标，也不断言一定会废标；这是初判，最终以招标文件原文与评标委员会为准。',
+  '- assumptions 非空时，把每条假设当作已成立重新判定，并在 summary 开头点明"假设下"。',
+  '- 形式评审关注签字/盖章/密封/份数/格式；资格评审关注资质/证书/业绩/财务/社保；响应性评审关注报价/保证金/承诺函/实质性响应/工期。',
+].join('\n');
+
+function clip(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; }
+
+async function callAssessOnce(env, userContent) {
+  const base = String(env.AI_GATEWAY_BASE_URL || '').replace(/\/+$/, '');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + env.AI_GATEWAY_API_KEY },
+      body: JSON.stringify({
+        model: env.AI_GATEWAY_MODEL, temperature: 0.1, max_tokens: 2500,
+        messages: [{ role: 'system', content: ASSESS_SYSTEM_PROMPT }, { role: 'user', content: userContent }],
+      }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) { await res.text().catch(() => ''); throw new Error('gateway_http_' + res.status); }
+    const data = await res.json();
+    const ch0 = data && data.choices && data.choices[0];
+    const msg = ch0 && ch0.message;
+    const content = msg ? String(msg.content || '') : '';
+    if (!content) throw new Error('empty_content finish=' + (ch0 && ch0.finish_reason));
+    return content;
+  } finally { clearTimeout(timer); }
+}
+
+async function callAssessGateway(env, userContent) {
+  let lastErr;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { return await callAssessOnce(env, userContent); }
+    catch (e) {
+      lastErr = e;
+      const m = String(e && e.message || e);
+      if (attempt === 0 && /504|502|503|abort|timeout|empty_content/i.test(m)) { await sleep(1500); continue; }
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+
+function parseObject(content) {
+  let s = String(content || '').trim();
+  s = s.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  const a = s.indexOf('{'); const b = s.lastIndexOf('}');
+  if (a !== -1 && b > a) s = s.slice(a, b + 1);
+  const v = JSON.parse(s);
+  if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+  throw new Error('model_output_not_object');
+}
+
+async function runAssess(body, env) {
+  const profile = body && body.profile;
+  const clauses = body && body.clauses;
+  const project = body && body.project;
+  if (!profile || typeof profile !== 'object') return { status: 400, payload: { ok: false, error: 'bad_request', detail: '缺少 profile' } };
+  if (!Array.isArray(clauses) || !clauses.length) return { status: 400, payload: { ok: false, error: 'bad_request', detail: '缺少 clauses' } };
+  if (!env.AI_GATEWAY_API_KEY || !env.AI_GATEWAY_BASE_URL || !env.AI_GATEWAY_MODEL) {
+    return { status: 500, payload: { ok: false, error: 'missing_env', detail: '服务端缺少 AI_GATEWAY_API_KEY / AI_GATEWAY_BASE_URL / AI_GATEWAY_MODEL 环境变量' } };
+  }
+  const assumptions = Array.isArray(body.assumptions) ? body.assumptions.filter(x => typeof x === 'string').slice(0, 6) : [];
+  const ids = new Set(); const compact = []; let truncated = false;
+  const w = { red: 0, yellow: 1, green: 2 };
+  const sorted = clauses.slice().sort((a, b) => (w[a && a.risk] == null ? 3 : w[a.risk]) - (w[b && b.risk] == null ? 3 : w[b.risk]));
+  for (const c of sorted) {
+    if (!c || typeof c.id !== 'string' || ids.has(c.id)) continue;
+    if (compact.length >= MAX_ASSESS_CLAUSES) { truncated = true; break; }
+    ids.add(c.id);
+    compact.push({ id: c.id, risk: c.risk, requirement: clip(c.requirement, 110), materials: clip(c.materials, 70), locator: clip(c.locator, 40), quote: clip(c.quote, 110) });
+  }
+  const warnings = [];
+  if (truncated) warnings.push('条款较多，已按风险优先选取前 ' + MAX_ASSESS_CLAUSES + ' 条体检');
+  const userContent = JSON.stringify({
+    project: { title: clip(project && project.title, 80), meta: clip(project && project.meta, 500) },
+    profile: profile, assumptions: assumptions, clauses: compact,
+  });
+  let content;
+  try { content = await callAssessGateway(env, userContent); }
+  catch (e) {
+    const m = String(e && e.message || e);
+    return { status: 502, payload: { ok: false, error: 'gateway_error', detail: /abort/i.test(m) ? '体检调用超时' : '体检网关错误（' + m.slice(0, 40) + '）' } };
+  }
+  let obj;
+  try { obj = parseObject(content); }
+  catch (e) { return { status: 502, payload: { ok: false, error: 'model_output_not_json', detail: '模型未返回合法 JSON' } }; }
+
+  const verdict = ASSESS_VERDICTS.indexOf(obj.verdict) !== -1 ? obj.verdict : 'unknown';
+  const summary = clip(obj.summary, 80);
+  const stageNames = ['形式评审', '资格评审', '响应性评审'];
+  const stages = stageNames.map((name, i) => {
+    const s = (Array.isArray(obj.stages) && obj.stages[i]) || {};
+    const st = ASSESS_STAGE_STATUS.indexOf(s.status) !== -1 ? s.status : 'manual';
+    return { name: name, status: st, note: clip(s.note, 120) };
+  });
+  let dropped = 0; const items = [];
+  if (Array.isArray(obj.items)) for (const it of obj.items) {
+    if (!it || typeof it.clause_id !== 'string' || !ids.has(it.clause_id)) { dropped++; continue; }
+    const v = ASSESS_ITEM_VERDICTS.indexOf(it.verdict) !== -1 ? it.verdict : 'unknown';
+    const conf = Math.max(0, Math.min(1, Number(it.confidence)));
+    items.push({ clause_id: it.clause_id, verdict: v, reason: clip(it.reason, 120), gap: clip(it.gap, 120), action: clip(it.action, 120), confidence: Number.isFinite(conf) ? conf : 0.5 });
+  }
+  if (dropped) warnings.push('丢弃 ' + dropped + ' 条引用了不存在条款的判定');
+  const fix_plan = [];
+  if (Array.isArray(obj.fix_plan)) for (const f of obj.fix_plan) {
+    if (!f) continue;
+    const cls = Array.isArray(f.clauses) ? f.clauses.filter(x => ids.has(x)) : [];
+    fix_plan.push({ change: clip(f.change, 120), effect: clip(f.effect, 120), clauses: cls, effort: ['低', '中', '高'].indexOf(f.effort) !== -1 ? f.effort : '中' });
+  }
+  const outWarnings = Array.isArray(obj.warnings) ? obj.warnings.filter(x => typeof x === 'string').map(x => clip(x, 120)).slice(0, 6) : [];
+  return { status: 200, payload: { ok: true, verdict, summary, stages, items, fix_plan, warnings: warnings.concat(outWarnings), assessedCount: compact.length, assumptions } };
+}
+
 /* ---------- SCF 函数 URL 适配（事件格式 + CORS） ---------- */
 
 const DEFAULT_ORIGIN = 'https://h499814913-cmd.github.io';
@@ -355,9 +490,13 @@ exports.main_handler = async (event, context) => {
     try { body = JSON.parse(raw); }
     catch (e) { return resp(400, { ok: false, error: 'invalid_json', detail: '请求体不是合法 JSON' }, cors); }
 
+    const env = process.env || {};
+    if (body && body.action === 'assess') {
+      const { status, payload } = await runAssess(body, env);
+      return resp(status, payload, cors);
+    }
     const text = body && typeof body.text === 'string' ? body.text : '';
     const filename = body && typeof body.filename === 'string' ? body.filename.slice(0, 200) : null;
-    const env = process.env || {};
     const { status, payload } = await runExtract(text, filename, env);
     return resp(status, payload, cors);
   } catch (e) {
