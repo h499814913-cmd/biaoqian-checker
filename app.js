@@ -1,0 +1,433 @@
+/* 标前自查官 · 条款自查引擎 —— 原生 JS，无依赖，无构建 */
+(function () {
+  'use strict';
+  var DATA = window.BIAOQIAN_DATA;
+  if (!DATA || !DATA.projects || !DATA.projects.length) {
+    document.getElementById('list').innerHTML =
+      '<p class="empty">数据文件 data.js 缺失或损坏。</p>';
+    return;
+  }
+
+  var SHORT = {
+    A: { name: '项目一', sub: '洛龙区供水工程 EPC' },
+    B: { name: '项目二', sub: '汝阳县 S240 公路改建' }
+  };
+  var RISK_CN = { red: '红线', yellow: '黄线', green: '绿线' };
+  var LS_PROJ = 'bq.proj';
+  var LS_CHECK = 'bq.checked.';
+  var CHUNK = 30;
+
+  var state = {
+    proj: null,
+    filter: 'all',
+    q: '',
+    rendered: 0,
+    filtered: [],
+    expandAll: false
+  };
+  var checked = {};   // projKey -> { clauseId: true }
+  var observer = null;
+
+  /* ---------- utils ---------- */
+  function $(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+  function lsGet(k, fallback) {
+    try { var v = localStorage.getItem(k); return v == null ? fallback : v; }
+    catch (e) { return fallback; }
+  }
+  function lsSet(k, v) {
+    try { localStorage.setItem(k, v); } catch (e) { /* 隐私模式等场景静默降级 */ }
+  }
+  function loadChecked(key) {
+    try { return JSON.parse(lsGet(LS_CHECK + key, '{}')) || {}; }
+    catch (e) { return {}; }
+  }
+  function saveChecked(key) { lsSet(LS_CHECK + key, JSON.stringify(checked[key] || {})); }
+  function project() {
+    for (var i = 0; i < DATA.projects.length; i++) {
+      if (DATA.projects[i].key === state.proj) return DATA.projects[i];
+    }
+    return DATA.projects[0];
+  }
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._timer);
+    t._timer = setTimeout(function () { t.classList.remove('show'); }, 2400);
+  }
+  function download(filename, text, mime) {
+    var blob = new Blob([text], { type: mime || 'application/octet-stream' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(url); }, 300);
+  }
+
+  /* ---------- filtering ---------- */
+  function applyFilter() {
+    var p = project();
+    var q = state.q.trim().toLowerCase();
+    state.filtered = p.clauses.filter(function (c) {
+      if (state.filter === 'hr' && !c.hr) return false;
+      if (state.filter !== 'all' && state.filter !== 'hr' && c.risk !== state.filter) return false;
+      if (q) {
+        var hay = (c.id + ' ' + c.requirement + ' ' + c.materials).toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+  }
+
+  /* ---------- render: static parts ---------- */
+  function renderSwitch() {
+    var nav = $('projSwitch');
+    nav.innerHTML = '';
+    DATA.projects.forEach(function (p) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      var s = SHORT[p.key] || { name: p.key, sub: '' };
+      b.innerHTML = esc(s.name) + '<small>' + esc(s.sub) + ' · ' + p.clauses.length + ' 条</small>';
+      if (p.key === state.proj) b.classList.add('active');
+      b.setAttribute('aria-pressed', p.key === state.proj ? 'true' : 'false');
+      b.addEventListener('click', function () { switchProject(p.key); });
+      nav.appendChild(b);
+    });
+  }
+
+  function renderInfo() {
+    var p = project();
+    $('projTitle').textContent = p.title;
+    var meta = $('projMeta');
+    meta.innerHTML = '';
+    (p.metaItems || []).forEach(function (m) {
+      var s = document.createElement('span');
+      s.textContent = m;
+      meta.appendChild(s);
+    });
+    $('printTitle').textContent = p.title + ' —— 条款自查表';
+    $('printMeta').textContent = p.meta;
+    var ol = $('actionsList');
+    ol.innerHTML = '';
+    (p.actions || []).forEach(function (a) {
+      var li = document.createElement('li');
+      li.textContent = a;
+      ol.appendChild(li);
+    });
+  }
+
+  function counts() {
+    var p = project();
+    var c = { all: p.clauses.length, red: 0, yellow: 0, green: 0, hr: 0 };
+    p.clauses.forEach(function (x) {
+      c[x.risk]++;
+      if (x.hr) c.hr++;
+    });
+    return c;
+  }
+
+  function renderStats() {
+    var c = counts();
+    var defs = [
+      { k: 'all', cls: 'total', lbl: '总条数' },
+      { k: 'red', cls: 'red', lbl: '红线 · 废标级' },
+      { k: 'yellow', cls: 'yellow', lbl: '黄线 · 需澄清' },
+      { k: 'green', cls: 'green', lbl: '绿线 · 加分项' },
+      { k: 'hr', cls: 'hr', lbl: '需人工确认' }
+    ];
+    var box = $('stats');
+    box.innerHTML = '';
+    defs.forEach(function (d) {
+      var el = document.createElement('div');
+      el.className = 'stat ' + d.cls + (state.filter === d.k ? ' selected' : '');
+      el.innerHTML = '<div class="num">' + c[d.k] + '</div><div class="lbl">' + d.lbl + '</div>';
+      el.title = '点击按此筛选';
+      el.addEventListener('click', function () { setFilter(d.k); });
+      box.appendChild(el);
+    });
+  }
+
+  function renderTabs() {
+    var c = counts();
+    var defs = [
+      { k: 'all', lbl: '全部' }, { k: 'red', lbl: '红线' },
+      { k: 'yellow', lbl: '黄线' }, { k: 'green', lbl: '绿线' },
+      { k: 'hr', lbl: '需人工确认' }
+    ];
+    var box = $('filterTabs');
+    box.innerHTML = '';
+    defs.forEach(function (d) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = state.filter === d.k ? 'active' : '';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', state.filter === d.k ? 'true' : 'false');
+      b.innerHTML = esc(d.lbl) + '<span class="cnt">' + c[d.k] + '</span>';
+      b.addEventListener('click', function () { setFilter(d.k); });
+      box.appendChild(b);
+    });
+  }
+
+  function renderProgress() {
+    var p = project();
+    var set = checked[state.proj] || {};
+    var done = p.clauses.filter(function (c) { return !!set[c.id]; }).length;
+    $('doneCount').textContent = done;
+    $('totalCount').textContent = p.clauses.length;
+    $('progressFill').style.width =
+      (p.clauses.length ? (done / p.clauses.length * 100) : 0) + '%';
+  }
+
+  /* ---------- render: cards (lazy chunks) ---------- */
+  function cardHTML(c) {
+    var set = checked[state.proj] || {};
+    var done = !!set[c.id];
+    var badges = '<span class="badge ' + c.risk + '">' + RISK_CN[c.risk] + '</span>';
+    if (c.substantive) badges += '<span class="badge sub" title="判定标记，非原文符号">实质性</span>';
+    if (c.hr) badges += '<span class="badge hr">需人工确认</span>';
+    var note = c.note ? '<p class="note">说明：' + esc(c.note) + '</p>' : '';
+    return '<article class="card risk-' + c.risk + (done ? ' done' : '') + '" data-id="' + esc(c.id) + '">' +
+      '<label class="check" title="勾选表示已自查完成"><input type="checkbox" data-id="' + esc(c.id) + '"' +
+      (done ? ' checked' : '') + ' aria-label="勾选 ' + esc(c.id) + '"></label>' +
+      '<div class="card-main">' +
+      '<div class="card-head"><span class="cid">' + esc(c.id) + '</span>' + badges + '</div>' +
+      '<p class="req">' + esc(c.requirement) + '</p>' +
+      '<p class="mat"><b>需备材料：</b>' + esc(c.materials) + '</p>' +
+      '<p class="loc"><b>出处：</b>' + esc(c.locator) + '（出处页：null）</p>' +
+      '<details class="quote"' + (state.expandAll ? ' open' : '') + '><summary>原文引用</summary><blockquote>' + esc(c.quote) + '</blockquote></details>' +
+      '<details class="basis"' + (state.expandAll ? ' open' : '') + '><summary>判定依据</summary><blockquote>' + esc(c.basis) + '</blockquote></details>' +
+      note +
+      '</div></article>';
+  }
+
+  function renderChunk() {
+    var list = $('list');
+    var end = Math.min(state.rendered + CHUNK, state.filtered.length);
+    if (state.rendered >= state.filtered.length) return;
+    var html = '';
+    for (var i = state.rendered; i < end; i++) html += cardHTML(state.filtered[i]);
+    list.insertAdjacentHTML('beforeend', html);
+    state.rendered = end;
+    $('emptyState').hidden = state.filtered.length > 0;
+  }
+
+  function renderList() {
+    applyFilter();
+    state.rendered = 0;
+    $('list').innerHTML = '';
+    renderChunk();
+    $('emptyState').hidden = state.filtered.length > 0;
+  }
+
+  function setupObserver() {
+    if (!('IntersectionObserver' in window)) {
+      // 兜底：一次性渲染其余
+      while (state.rendered < state.filtered.length) renderChunk();
+      return;
+    }
+    if (observer) observer.disconnect();
+    observer = new IntersectionObserver(function (entries) {
+      if (entries[0].isIntersecting) renderChunk();
+    }, { rootMargin: '600px 0px' });
+    observer.observe($('sentinel'));
+  }
+
+  /* ---------- interactions ---------- */
+  function setFilter(f) {
+    state.filter = f;
+    renderStats(); renderTabs(); renderList();
+  }
+
+  function switchProject(key) {
+    if (state.proj === key) return;
+    state.proj = key;
+    lsSet(LS_PROJ, key);
+    state.filter = 'all';
+    state.q = '';
+    $('searchInput').value = '';
+    renderSwitch(); renderInfo(); renderStats(); renderTabs();
+    renderProgress(); renderList();
+    window.scrollTo({ top: 0 });
+  }
+
+  function onListChange(e) {
+    var t = e.target;
+    if (t.tagName !== 'INPUT' || t.type !== 'checkbox') return;
+    var id = t.getAttribute('data-id');
+    var set = checked[state.proj] || (checked[state.proj] = {});
+    if (t.checked) set[id] = true; else delete set[id];
+    saveChecked(state.proj);
+    var card = t.closest('.card');
+    if (card) card.classList.toggle('done', t.checked);
+    renderProgress();
+  }
+
+  function clearChecks() {
+    var p = project();
+    var set = checked[state.proj] || {};
+    var n = Object.keys(set).length;
+    if (!n) { toast('当前项目没有已勾选的条款'); return; }
+    if (!window.confirm('确定清空「' + (SHORT[state.proj] || {}).name + '」的 ' + n + ' 条勾选记录？')) return;
+    checked[state.proj] = {};
+    saveChecked(state.proj);
+    document.querySelectorAll('#list input[type=checkbox]').forEach(function (cb) {
+      cb.checked = false;
+      var card = cb.closest('.card');
+      if (card) card.classList.remove('done');
+    });
+    renderProgress();
+    toast('已清空本项目勾选');
+  }
+
+  function toggleExpand() {
+    state.expandAll = !state.expandAll;
+    document.querySelectorAll('#list details').forEach(function (d) {
+      d.open = state.expandAll;
+    });
+    $('btnExpand').textContent = state.expandAll ? '收起全部引用' : '展开全部引用';
+  }
+
+  /* ---------- exports ---------- */
+  function exportRows() {
+    var set = checked[state.proj] || {};
+    return state.filtered.map(function (c) {
+      return {
+        id: c.id, risk: RISK_CN[c.risk], substantive: c.substantive,
+        hr: c.hr, checked: !!set[c.id],
+        requirement: c.requirement, materials: c.materials,
+        locator: c.locator, page: null, quote: c.quote, basis: c.basis, note: c.note || ''
+      };
+    });
+  }
+
+  function exportJSON() {
+    var p = project();
+    var payload = {
+      app: DATA.app.name, project: p.title, exportedAt: new Date().toISOString(),
+      filter: state.filter, query: state.q, count: state.filtered.length,
+      clauses: exportRows()
+    };
+    download('标前自查_' + state.proj + '_' + state.filtered.length + '条.json',
+      JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
+    toast('已导出 JSON（当前筛选 ' + state.filtered.length + ' 条）');
+  }
+
+  function csvCell(v) {
+    var s = String(v == null ? '' : v);
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+
+  function exportCSV() {
+    var head = ['编号', '风险', '实质性', '需人工确认', '已勾选', '条款要求', '需备材料',
+      '章节出处', '出处页', '原文引用', '判定依据', '说明'];
+    var lines = [head.map(csvCell).join(',')];
+    exportRows().forEach(function (r) {
+      lines.push([r.id, r.risk, r.substantive ? '是' : '否', r.hr ? '是' : '否',
+        r.checked ? '是' : '否', r.requirement, r.materials, r.locator, 'null',
+        r.quote, r.basis, r.note].map(csvCell).join(','));
+    });
+    download('标前自查_' + state.proj + '_' + state.filtered.length + '条.csv',
+      '\uFEFF' + lines.join('\r\n'), 'text/csv;charset=utf-8');
+    toast('已导出 CSV（当前筛选 ' + state.filtered.length + ' 条）');
+  }
+
+  function buildMarkdown() {
+    var p = project();
+    var set = checked[state.proj] || {};
+    var out = ['# ' + p.title + ' —— 自查清单', '',
+      '> ' + DATA.app.disclaimer, '',
+      '共 ' + state.filtered.length + ' 条（当前筛选）。', ''];
+    state.filtered.forEach(function (c) {
+      var tags = [RISK_CN[c.risk]];
+      if (c.substantive) tags.push('实质性');
+      if (c.hr) tags.push('需人工确认');
+      out.push('- [' + (set[c.id] ? 'x' : ' ') + '] **' + c.id + '**（' + tags.join('·') + '）' + c.requirement);
+      out.push('  - 需备材料：' + c.materials);
+      out.push('  - 出处：' + c.locator + '（出处页：null）');
+      out.push('  - 原文：' + c.quote);
+    });
+    return out.join('\n');
+  }
+
+  function copyMarkdown() {
+    var md = buildMarkdown();
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = md;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      if (ok) toast('已复制 Markdown 清单（' + state.filtered.length + ' 条）');
+      else { download('标前自查_' + state.proj + '.md', md, 'text/markdown;charset=utf-8'); toast('复制受限，已改为下载 .md 文件'); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(md).then(function () {
+        toast('已复制 Markdown 清单（' + state.filtered.length + ' 条）');
+      }, fallback);
+    } else fallback();
+  }
+
+  /* ---------- print ---------- */
+  var printSnapshot = null;
+  function beforePrint() {
+    printSnapshot = [];
+    document.querySelectorAll('#list details').forEach(function (d) {
+      printSnapshot.push(d.open);
+      d.open = true;
+    });
+  }
+  function afterPrint() {
+    if (!printSnapshot) return;
+    var ds = document.querySelectorAll('#list details');
+    ds.forEach(function (d, i) {
+      d.open = state.expandAll ? true : (printSnapshot[i] || false);
+    });
+    printSnapshot = null;
+  }
+
+  /* ---------- init ---------- */
+  function init() {
+    var saved = lsGet(LS_PROJ, DATA.projects[0].key);
+    state.proj = DATA.projects.some(function (p) { return p.key === saved; })
+      ? saved : DATA.projects[0].key;
+    DATA.projects.forEach(function (p) { checked[p.key] = loadChecked(p.key); });
+
+    $('substantiveNote').textContent = DATA.app.substantiveNote;
+    $('pageNote').textContent = DATA.app.pageNote;
+
+    renderSwitch(); renderInfo(); renderStats(); renderTabs();
+    renderProgress(); renderList(); setupObserver();
+
+    $('list').addEventListener('change', onListChange);
+    $('clearChecks').addEventListener('click', clearChecks);
+    $('btnExpand').addEventListener('click', toggleExpand);
+    $('btnPrint').addEventListener('click', function () { window.print(); });
+    $('btnJson').addEventListener('click', exportJSON);
+    $('btnCsv').addEventListener('click', exportCSV);
+    $('btnMd').addEventListener('click', copyMarkdown);
+    window.addEventListener('beforeprint', beforePrint);
+    window.addEventListener('afterprint', afterPrint);
+
+    var debounce = null;
+    $('searchInput').addEventListener('input', function (e) {
+      clearTimeout(debounce);
+      var v = e.target.value;
+      debounce = setTimeout(function () {
+        state.q = v;
+        renderList();
+      }, 150);
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else init();
+})();

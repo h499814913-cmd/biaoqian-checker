@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="标前自查官：招标文件废标风险自查表浏览器，每条都带原文出处。">
+<title>标前自查官 · 条款自查引擎</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>标前自查官<span class="sub">条款自查引擎</span></h1>
+    <p class="tagline">给一份招标文件，30 秒生成废标风险自查表，每条都带原文出处。</p>
+  </div>
+  <nav class="proj-switch no-print" id="projSwitch" aria-label="项目切换"></nav>
+</header>
+
+<main class="wrap">
+  <section class="print-head print-only">
+    <h2 id="printTitle"></h2>
+    <p id="printMeta"></p>
+  </section>
+
+  <section class="proj-info">
+    <h2 id="projTitle"></h2>
+    <div class="meta-chips" id="projMeta"></div>
+  </section>
+
+  <section class="stats" id="stats" aria-label="统计"></section>
+
+  <section class="progress-panel no-print">
+    <div class="progress-text">已完成 <b id="doneCount">0</b> / <span id="totalCount">0</span></div>
+    <div class="progress-bar" aria-hidden="true"><div id="progressFill"></div></div>
+    <button id="clearChecks" class="btn ghost" type="button">一键清空勾选</button>
+  </section>
+
+  <details class="actions-block" id="actionsBlock" open>
+    <summary>必须立刻处理的三件事</summary>
+    <ol id="actionsList"></ol>
+  </details>
+
+  <section class="toolbar no-print">
+    <div class="tabs" id="filterTabs" role="tablist" aria-label="风险筛选"></div>
+    <div class="toolbar-row">
+      <input type="search" id="searchInput" placeholder="搜索：条款要求 / 编号 / 材料…" aria-label="搜索条款">
+      <div class="export-btns">
+        <button class="btn" id="btnPrint" type="button">打印</button>
+        <button class="btn" id="btnJson" type="button">导出 JSON</button>
+        <button class="btn" id="btnCsv" type="button">导出 CSV</button>
+        <button class="btn" id="btnMd" type="button">复制 Markdown</button>
+        <button class="btn ghost" id="btnExpand" type="button">展开全部引用</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="list" class="card-list"></section>
+  <div id="sentinel" class="sentinel no-print" aria-hidden="true"></div>
+  <p id="emptyState" class="empty" hidden>没有匹配的条款。试试清空搜索或切换筛选。</p>
+</main>
+
+<footer class="footer">
+  <p class="disclaimer">以上为辅助筛查，不替代专业标书人员；判定请以招标文件原文为准。</p>
+  <p class="fineprint" id="substantiveNote"></p>
+  <p class="fineprint" id="pageNote"></p>
+</footer>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
