@@ -6,6 +6,11 @@
 <meta name="description" content="标前自查官：招标文件废标风险自查表浏览器，每条都带原文出处。">
 <title>标前自查官 · 条款自查引擎</title>
 <link rel="stylesheet" href="styles.css">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#1F5FA8">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="标前自查官">
 </head>
 <body>
 <header class="topbar">
@@ -18,7 +23,10 @@
           <p class="tagline">给一份招标文件，30 秒生成废标风险自查表，每条都带原文出处。</p>
         </div>
       </div>
-      <button class="btn primary upload-btn no-print" id="btnUpload" type="button"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4l4 4"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>上传招标文件</button>
+      <div class="hero-cta">
+        <button class="btn no-print" id="btnInstall" type="button" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0l-4-4m4 4l4-4"/><path d="M4 19h16"/></svg>安装应用</button>
+        <button class="btn primary upload-btn no-print" id="btnUpload" type="button"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4l4 4"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>上传招标文件</button>
+      </div>
     </div>
     <nav class="proj-switch no-print" id="projSwitch" aria-label="项目切换"></nav>
     <div class="hero-chips no-print" aria-label="产品特性">

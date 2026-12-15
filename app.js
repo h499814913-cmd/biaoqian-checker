@@ -622,6 +622,9 @@
       if (location.protocol === 'file:' && /fetch|network|load/i.test(msg)) {
         msg = '当前为本地 file:// 模式，无法调用 AI 接口；请部署后使用，或直接浏览预置项目。';
       }
+      if (navigator.onLine === false) {
+        msg = '当前离线，AI 抽取需要联网；预置条款仍可浏览';
+      }
       upError(msg);
     }
   }
@@ -684,6 +687,36 @@
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
   }
 
+  /* ---------- PWA ---------- */
+  function initPWA() {
+    // 注册 Service Worker：仅 http/https（file:// 不注册），失败静默不影响页面
+    if ('serviceWorker' in navigator && /^https?:/.test(location.protocol)) {
+      navigator.serviceWorker.register('./sw.js').catch(function () { /* 静默 */ });
+    }
+    // 「安装应用」按钮：仅在 beforeinstallprompt 触发时显示
+    var deferredPrompt = null;
+    var btnInstall = $('btnInstall');
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      deferredPrompt = e;
+      if (btnInstall) btnInstall.hidden = false;
+    });
+    if (btnInstall) {
+      btnInstall.addEventListener('click', function () {
+        if (!deferredPrompt) return;
+        deferredPrompt.prompt();
+        deferredPrompt.userChoice.finally(function () {
+          deferredPrompt = null;
+          btnInstall.hidden = true;
+        });
+      });
+    }
+    window.addEventListener('appinstalled', function () {
+      deferredPrompt = null;
+      if (btnInstall) btnInstall.hidden = true;
+    });
+  }
+
   /* ---------- init ---------- */
   function init() {
     var saved = lsGet(LS_PROJ, DATA.projects[0].key);
@@ -706,6 +739,7 @@
     $('btnMd').addEventListener('click', copyMarkdown);
     wireUpload();
     wireExportMenu();
+    initPWA();
     window.addEventListener('beforeprint', beforePrint);
     window.addEventListener('afterprint', afterPrint);
 

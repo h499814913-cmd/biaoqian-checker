@@ -54,6 +54,9 @@ biaoqian-checker/
 ├── data.js                 # ★ 预置数据：184 条条款 + 项目信息 + 三件事 + 声明文案
 ├── build_data.py           # 数据生成脚本（从原始自查表 HTML 重新生成 data.js）
 ├── api-config.js           # AI 抽取接口地址配置（留空＝同源 /api/extract；可指向 SCF 函数 URL）
+├── manifest.json           # PWA 清单（名称/图标/standalone/主题色）
+├── sw.js                   # Service Worker（预缓存＋同源 cache-first；跨域 SCF 不缓存）
+├── icons/                  # 本地 PNG 图标（192/512 ＋ maskable 版本）
 ├── functions/api/extract.js # EdgeOne Edge Function：POST /api/extract，AI 抽取 + 服务端双校验
 ├── scf/index.js            # 腾讯云 SCF Node.js 事件函数版（同一套逻辑，函数 URL 永久公网，带 CORS）
 ├── scf/package.json        # SCF 部署描述（无第三方依赖）
@@ -153,6 +156,13 @@ AI 网关环境变量需先在控制台配置。**注意**：EdgeOne 默认域�
 6. **验证**：`curl -i -X OPTIONS <函数URL>` 应返回 204 + `Access-Control-Allow-*` 头；`curl -X POST <函数URL> -H 'Content-Type: application/json' -d '{"text":"投标人须具备安全生产许可证，否则否决其投标。"}'` 应返回 `ok:true` 与条款。
 
 两套后端逻辑一致（预筛/分批/双校验/结构化错误），切换只改 `api-config.js`，其余功能不变。
+
+## PWA（可安装 / 离线）
+
+- **安装**：Chrome/Edge 打开站点后点地址栏右侧「安装」图标（或菜单 → 安装应用）；页面 header 的「安装应用」按钮仅在浏览器触发 `beforeinstallprompt` 时显示。iOS Safari：分享 → 添加到主屏幕。
+- **离线范围**：Service Worker（`sw.js`，缓存名 `biaoqian-v1`）预缓存全部静态资源（页面/样式/脚本/数据/manifest/vendor 解析库/图标）。断网时仍可打开页面、浏览预置 184 条条款、筛选/搜索/勾选/导出；**AI 抽取需联网**（跨域 SCF 请求不缓存、直接网络），离线时上传弹窗提示「当前离线，AI 抽取需要联网；预置条款仍可浏览」。
+- **更新缓存**：静态资源变更后把 `sw.js` 顶部 `CACHE_NAME` 递增（如 `biaoqian-v2`）并 commit+push；新 SW 安装后 `skipWaiting`＋`clients.claim` 立即接管并清理旧缓存。
+- **子路径**：所有资源路径相对（站点在 `/biaoqian-checker/` 子路径），SW 作用域自动适配；`file://` 下不注册 SW。
 
 ## 边界声明
 

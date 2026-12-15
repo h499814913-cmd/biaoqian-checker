@@ -82,6 +82,7 @@ svg.ic {
   border-radius: 999px; padding: 1px 10px;
 }
 .tagline { margin: 4px 0 0; font-size: 13px; color: var(--dim); overflow-wrap: anywhere; }
+.hero-cta { display: flex; gap: 8px; align-items: center; flex: none; }
 .upload-btn { flex: none; }
 .upload-btn svg.ic { width: 16px; height: 16px; }
 
@@ -422,6 +423,8 @@ svg.ic {
   html { font-size: 16px; }
   .topbar { padding: 16px 16px 12px; }
   .brand-row { flex-direction: column; gap: 12px; }
+  .hero-cta { width: 100%; }
+  .hero-cta .btn { flex: 1; }
   .upload-btn { width: 100%; }
   .proj-switch { flex-direction: column; }
   .proj-switch button { flex: 1 1 auto; width: 100%; min-height: 48px; }
