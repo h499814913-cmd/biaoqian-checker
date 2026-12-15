@@ -66,8 +66,8 @@ biaoqian-checker/
 `functions/api/extract.js` 按 EdgeOne Makers Edge Functions 约定导出 `onRequestPost(context)`，运行于 V8 边缘运行时（非 Node.js）。流程：
 
 1. 接收 `POST { text, filename? }`；校验 `text` 非空、长度 ≤ 60000 字符，超出返回 400。
-2. **规则预筛**：按章节标题切分 + 关键词（资格/资质/保证金/否决/废标/实质性/★/▲ 等）筛候选句段，保留章节名、去重；每批 ≤ 20000 字符、最多 3 批。
-3. 调 OpenAI 兼容 `/chat/completions`（`temperature 0.1`、`max_tokens 4000`、要求只输出 JSON 数组）。
+2. **规则预筛**：按章节标题切分 + 关键词（资格/资质/保证金/否决/废标/实质性/★/▲ 等）筛候选句段，保留章节名、去重、风险词段优先；每批 ≤ 4000 字符（在 20000 上限内取小值，控制单次生成时长以避免网关超时）、最多 3 批，超出部分按风险优先截取并在 `warnings` 说明。
+3. 调 OpenAI 兼容 `/chat/completions`（`temperature 0.1`、`max_tokens 2000`、要求只输出 JSON 数组）；瞬时 504/超时自动重试一次，输出被截断时抢救其中完整的条款对象。
 4. **服务端双校验（不信任模型）**：① `source_quote` 去空白后必须是原文子串，否则丢弃；② `risk_level` 服务端重算——引用/所在段落含「否决/无效/废标/取消资格/不予受理/不得参加」或 `is_starred` → red，明确「加分」→ green，否则 yellow。
 5. 合并去重，返回 `{ ok, filename, clauseCount, clauses, warnings }`；失败返回结构化 `{ ok:false, error, detail }`（缺 key / 超时 / 模型错误 / 无有效条款），不崩溃。
 

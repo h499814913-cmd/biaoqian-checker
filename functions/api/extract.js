@@ -8,10 +8,10 @@
  */
 
 const MAX_TEXT = 60000;        // 入参文本上限（字符）
-const MAX_BATCH = 20000;       // 每批送模型的候选文本上限
+const MAX_BATCH = 4000;        // 每批送模型的候选文本上限（≤20000；取小值控制单次生成时长，避免网关超时）
 const MAX_BATCHES = 3;         // 最多分批数
-const MAX_TOKENS = 4000;       // 模型输出上限
-const TIMEOUT_MS = 60000;      // 单批调用超时
+const MAX_TOKENS = 2000;       // 模型输出上限（避免长输出触发网关 504 / JSON 截断）
+const TIMEOUT_MS = 25000;      // 单批调用超时
 
 const KEYWORDS = ('资格 资质 业绩 注册资本 证书 建造师 安全生产许可证 社保 财务 信用 失信 联合体 分包 ' +
   '投标保证金 最高投标限价 招标控制价 投标有效期 工期 质保 缺陷责任期 付款 签字 盖章 签章 密封 正本 副本 ' +
@@ -92,6 +92,20 @@ const SYSTEM_PROMPT = [
 ].join('\n');
 
 async function callGateway(env, batchText) {
+  let lastErr;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { return await callOnce(env, batchText); }
+    catch (e) {
+      lastErr = e;
+      const m = String(e && e.message || e);
+      if (attempt === 0 && /504|502|503|abort|timeout/i.test(m)) continue; // 瞬时网关错误重试一次
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+
+async function callOnce(env, batchText) {
   const base = String(env.AI_GATEWAY_BASE_URL || '').replace(/\/+$/, '');
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
@@ -126,15 +140,43 @@ async function callGateway(env, batchText) {
   }
 }
 
+function salvageObjects(s) {
+  const out = [];
+  let depth = 0, start = -1, inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') { if (depth === 0) start = i; depth++; }
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        try { const o = JSON.parse(s.slice(start, i + 1)); if (o && typeof o === 'object' && o.source_quote) out.push(o); } catch (e) { /* 跳过不完整对象 */ }
+        start = -1;
+      }
+    }
+  }
+  return out;
+}
+
 function parseArray(content) {
   let s = String(content || '').trim();
   s = s.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
   const a = s.indexOf('[');
   const b = s.lastIndexOf(']');
   if (a !== -1 && b > a) s = s.slice(a, b + 1);
-  const v = JSON.parse(s);
-  if (Array.isArray(v)) return v;
-  if (v && Array.isArray(v.clauses)) return v.clauses;
+  try {
+    const v = JSON.parse(s);
+    if (Array.isArray(v)) return v;
+    if (v && Array.isArray(v.clauses)) return v.clauses;
+  } catch (e) { /* 输出可能被 max_tokens 截断，尝试抢救完整对象 */ }
+  const salvaged = salvageObjects(s);
+  if (salvaged.length) return salvaged;
   throw new Error('model_output_not_array');
 }
 
