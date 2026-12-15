@@ -1034,12 +1034,49 @@
     $('assessResult').hidden = false;
     $('assessResult').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  /* 体检选条（与服务端同策略）：≤10 条，类别覆盖优先＋红→黄→绿补齐；
+     前端先裁剪可减小请求体，且在服务端旧版未更新时也能稳定体检 */
+  var ASSESS_GROUPS = [
+    { k: 'price', re: /报价|最高投标限价|招标控制价|限价/ },
+    { k: 'bond', re: /承诺函|保证金|担保/ },
+    { k: 'qual', re: /资质|资格|总承包/ },
+    { k: 'person', re: /项目经理|建造师|安全员|B证|安全生产考核/ },
+    { k: 'perf', re: /业绩|类似工程|类似项目/ },
+    { k: 'time', re: /投标有效期|工期|日历天|竣工/ },
+    { k: 'joint', re: /联合体/ },
+    { k: 'credit', re: /营业执照|信用|社保|财务|失信/ }
+  ];
+  function pickAssessClauses(list, profile) {
+    var MAX = 10;
+    var w = { red: 0, yellow: 1, green: 2 };
+    var rw = function (c) { return w[c.risk] == null ? 3 : w[c.risk]; };
+    var txt = function (c) { return [c.requirement, c.materials, c.quote, c.locator].join('\n'); };
+    var mats = ((profile && profile.materials) || []).join(' ');
+    var boost = {};
+    if (profile && Number(profile.price) > 0) boost.price = 2;
+    if (!/承诺函|保证金/.test(mats)) boost.bond = 2;
+    if (!(Number(profile && profile.perfCount) >= 2)) boost.perf = 1;
+    if (!/资质/.test(mats)) boost.qual = 1;
+    var groups = ASSESS_GROUPS.slice().sort(function (a, b) { return (boost[b.k] || 0) - (boost[a.k] || 0); });
+    var picked = [], ids = {};
+    groups.forEach(function (g) {
+      if (picked.length >= MAX) return;
+      var hit = list.filter(function (c) { return !ids[c.id] && g.re.test(txt(c)); }).sort(function (a, b) { return rw(a) - rw(b); })[0];
+      if (hit) { ids[hit.id] = 1; picked.push(hit); }
+    });
+    list.slice().sort(function (a, b) { return rw(a) - rw(b); }).forEach(function (c) {
+      if (picked.length < MAX && !ids[c.id]) { ids[c.id] = 1; picked.push(c); }
+    });
+    return picked;
+  }
   async function runAssess() {
     var p = project();
     var profile = assessProfile || collectForm();
     setAssessLoading(true);
     try {
-      var clauses = p.clauses.map(function (c) { return { id: c.id, risk: c.risk, requirement: c.requirement, materials: c.materials, locator: c.locator, quote: c.quote }; });
+      var allClauses = p.clauses.map(function (c) { return { id: c.id, risk: c.risk, requirement: c.requirement, materials: c.materials, locator: c.locator, quote: c.quote }; });
+      var clauses = pickAssessClauses(allClauses, profile);
+      var trimmedCount = allClauses.length - clauses.length;
       var res = await fetch(API_URL, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'assess', profile: profile, clauses: clauses, project: { title: p.title, meta: p.meta }, assumptions: assessAssumptions })
@@ -1048,6 +1085,11 @@
       if (!res.ok || !data || !data.ok) {
         var d = data && data.detail ? data.detail : ('HTTP ' + res.status);
         throw new Error((data && data.error ? data.error + '：' : '') + d);
+      }
+      if (trimmedCount > 0) {
+        data.warnings = data.warnings || [];
+        var note = '本次仅体检最高风险/最相关 ' + clauses.length + ' 条条款，其余需人工核对';
+        if (!data.warnings.some(function (w) { return String(w).indexOf('仅体检') !== -1; })) data.warnings.unshift(note);
       }
       $('assessModal').hidden = true;
       renderAssessResult(data);

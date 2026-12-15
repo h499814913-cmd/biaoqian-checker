@@ -313,20 +313,66 @@ async function runExtract(text, filename, env) {
 const ASSESS_VERDICTS = ['pass', 'conditional', 'fail', 'unknown'];
 const ASSESS_STAGE_STATUS = ['pass', 'fail', 'manual', 'na'];
 const ASSESS_ITEM_VERDICTS = ['met', 'unmet', 'manual', 'unknown'];
-const MAX_ASSESS_CLAUSES = 30;   // 控制单次输入规模，风险优先选取，避免网关超时/输出截断
+const MAX_ASSESS_CLAUSES = 10;   // DeepSeek 实测：10 条稳定，12+ 条输出易截断；选条≤10，截断再减半重试
+
+/* 选条类别：10 条内尽量覆盖这些与 profile 相关的类别，其余按红→黄→绿补齐 */
+const ASSESS_GROUPS = [
+  { key: 'price', re: /报价|最高投标限价|招标控制价|限价/ },
+  { key: 'bond', re: /承诺函|保证金|担保/ },
+  { key: 'qual', re: /资质|资格|总承包/ },
+  { key: 'person', re: /项目经理|建造师|安全员|B证|安全生产考核/ },
+  { key: 'perf', re: /业绩|类似工程|类似项目/ },
+  { key: 'time', re: /投标有效期|工期|日历天|竣工/ },
+  { key: 'joint', re: /联合体/ },
+  { key: 'credit', re: /营业执照|信用|社保|财务|失信/ },
+];
+
+function clauseText(c) {
+  return [c.requirement, c.materials, c.quote, c.locator].map(x => String(x == null ? '' : x)).join('\n');
+}
+
+/** 读 profile 选条：类别覆盖优先（缺材料/低业绩/有报价的类别前置），每类取最高风险一条，剩余名额红→黄→绿补齐。 */
+function selectAssessClauses(clauses, profile) {
+  const w = { red: 0, yellow: 1, green: 2 };
+  const riskW = c => (w[c && c.risk] == null ? 3 : w[c.risk]);
+  const uniq = []; const seen = new Set();
+  for (const c of clauses) {
+    if (!c || typeof c.id !== 'string' || seen.has(c.id)) continue;
+    seen.add(c.id); uniq.push(c);
+  }
+  const mats = Array.isArray(profile && profile.materials) ? profile.materials.join(' ') : '';
+  const boost = {};
+  if (Number(profile && profile.price) > 0) boost.price = 2;
+  if (!/承诺函|保证金/.test(mats)) boost.bond = 2;
+  if (!(Number(profile && profile.perfCount) >= 2)) boost.perf = 1;
+  if (!/资质/.test(mats)) boost.qual = 1;
+  const groups = ASSESS_GROUPS.slice().sort((a, b) => (boost[b.key] || 0) - (boost[a.key] || 0));
+  const picked = []; const pickedIds = new Set();
+  for (const g of groups) {
+    if (picked.length >= MAX_ASSESS_CLAUSES) break;
+    const hit = uniq.filter(c => !pickedIds.has(c.id) && g.re.test(clauseText(c))).sort((a, b) => riskW(a) - riskW(b))[0];
+    if (hit) { pickedIds.add(hit.id); picked.push(hit); }
+  }
+  const rest = uniq.filter(c => !pickedIds.has(c.id)).sort((a, b) => riskW(a) - riskW(b));
+  for (const c of rest) {
+    if (picked.length >= MAX_ASSESS_CLAUSES) break;
+    pickedIds.add(c.id); picked.push(c);
+  }
+  return picked;
+}
 
 const ASSESS_SYSTEM_PROMPT = [
   '你是投标可行性体检器（模拟评标）。根据企业条件 profile 与招标文件条款 clauses，按形式评审/资格评审/响应性评审三关判断企业能否通过。',
-  '只输出一个严格 JSON 对象，不要任何解释文字、不要 markdown 代码块。字段：',
-  'verdict: pass|conditional|fail|unknown（总体初判）；summary: ≤60字结论；',
-  'stages: 恰好3个元素，name 依次为"形式评审""资格评审""响应性评审"，status: pass|fail|manual|na，note 简短；',
-  'items: 数组，每项 {clause_id, verdict: met|unmet|manual|unknown, reason, gap, action, confidence(0~1)}；',
-  'fix_plan: 数组，每项 {change(最小改动), effect(能解决什么), clauses(涉及clause_id数组), effort: 低|中|高}；warnings: 字符串数组。',
+  '只输出一个严格 JSON 对象：不要任何解释文字，不要 markdown 代码块，务必完整闭合所有括号，总输出尽量短。',
+  '字段：verdict: pass|conditional|fail|unknown（总体初判）；summary: ≤50字结论；',
+  'stages: 恰好3个元素，name 依次为"形式评审""资格评审""响应性评审"，status: pass|fail|manual|na，note ≤30字；',
+  'items: 数组最多8项，每项 {clause_id, verdict: met|unmet|manual|unknown, reason≤30字, gap≤30字, action≤30字, confidence(0~1)}；',
+  'fix_plan: 数组最多3项，每项 {change≤40字(最小改动), effect≤40字(能解决什么), clauses(涉及clause_id数组), effort: 低|中|高}；warnings: 字符串数组最多3条，每条≤40字。',
   '规则：',
   '- clause_id 必须取自输入 clauses 中存在的 id，严禁编造条款或 id。',
   '- 报价 vs 最高限价：从 project.meta 或 clauses 解析限价数值，能拿到就直接比较，报价超过限价判 unmet；拿不到限价数值则相关判定标 manual，不要臆测。',
   '- 资质/人员证书/业绩/材料：按 profile 与条款比较，明确缺或不满足判 unmet；信息不足以判断判 manual 或 unknown，不要硬判。',
-  '- 只输出关键判定（优先 unmet/manual/unknown），items 总数不超过 15 条，reason/gap/action 各≤40字，控制长度避免被截断。',
+  '- 只输出关键判定（优先 unmet/manual/unknown），items 总数不超过 8 条，reason/gap/action 各≤30字，fix_plan 不超过 3 条，控制长度避免被截断。',
   '- 不承诺一定中标，也不断言一定会废标；这是初判，最终以招标文件原文与评标委员会为准。',
   '- assumptions 非空时，把每条假设当作已成立重新判定，并在 summary 开头点明"假设下"。',
   '- 形式评审关注签字/盖章/密封/份数/格式；资格评审关注资质/证书/业绩/财务/社保；响应性评审关注报价/保证金/承诺函/实质性响应/工期。',
@@ -354,7 +400,7 @@ async function callAssessOnce(env, userContent) {
     const msg = ch0 && ch0.message;
     const content = msg ? String(msg.content || '') : '';
     if (!content) throw new Error('empty_content finish=' + (ch0 && ch0.finish_reason));
-    return content;
+    return { content: content, finishReason: String((ch0 && ch0.finish_reason) || '') };
   } finally { clearTimeout(timer); }
 }
 
@@ -375,10 +421,36 @@ async function callAssessGateway(env, userContent) {
 function parseObject(content) {
   let s = String(content || '').trim();
   s = s.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
-  const a = s.indexOf('{'); const b = s.lastIndexOf('}');
-  if (a !== -1 && b > a) s = s.slice(a, b + 1);
-  const v = JSON.parse(s);
-  if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+  const a = s.indexOf('{');
+  if (a === -1) throw new Error('model_output_not_object');
+  const b = s.lastIndexOf('}');
+  if (b > a) {
+    try { const v = JSON.parse(s.slice(a, b + 1)); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch (e) { /* 继续抢救 */ }
+  }
+  // 截断抢救：扫描括号栈找最大完整对象；找不到则机械补全闭合符号（不编造任何内容）
+  const stack = []; let inStr = false, esc = false, end = -1;
+  for (let i = a; i < s.length; i++) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{' || ch === '[') stack.push(ch);
+    else if (ch === '}' || ch === ']') { stack.pop(); if (!stack.length) { end = i; break; } }
+  }
+  if (end !== -1) {
+    try { const v = JSON.parse(s.slice(a, end + 1)); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch (e) { /* 继续补全 */ }
+  }
+  let t = s.slice(a);
+  if (inStr) t += '"';
+  t = t.replace(/,\s*$/, '');
+  t = t.replace(/,\s*"[^"]*"\s*:\s*$/, '');
+  t = t.replace(/,\s*"[^"]*"\s*$/, '');
+  for (let i = stack.length - 1; i >= 0; i--) t += stack[i] === '{' ? '}' : ']';
+  try { const v = JSON.parse(t); if (v && typeof v === 'object' && !Array.isArray(v)) return v; } catch (e) { /* 放弃 */ }
   throw new Error('model_output_not_object');
 }
 
@@ -392,55 +464,75 @@ async function runAssess(body, env) {
     return { status: 500, payload: { ok: false, error: 'missing_env', detail: '服务端缺少 AI_GATEWAY_API_KEY / AI_GATEWAY_BASE_URL / AI_GATEWAY_MODEL 环境变量' } };
   }
   const assumptions = Array.isArray(body.assumptions) ? body.assumptions.filter(x => typeof x === 'string').slice(0, 6) : [];
-  const ids = new Set(); const compact = []; let truncated = false;
-  const w = { red: 0, yellow: 1, green: 2 };
-  const sorted = clauses.slice().sort((a, b) => (w[a && a.risk] == null ? 3 : w[a.risk]) - (w[b && b.risk] == null ? 3 : w[b.risk]));
-  for (const c of sorted) {
-    if (!c || typeof c.id !== 'string' || ids.has(c.id)) continue;
-    if (compact.length >= MAX_ASSESS_CLAUSES) { truncated = true; break; }
-    ids.add(c.id);
-    compact.push({ id: c.id, risk: c.risk, requirement: clip(c.requirement, 110), materials: clip(c.materials, 70), locator: clip(c.locator, 40), quote: clip(c.quote, 110) });
-  }
+  const picked = selectAssessClauses(clauses, profile);
+  if (!picked.length) return { status: 400, payload: { ok: false, error: 'bad_request', detail: 'clauses 中没有有效的条款 id' } };
+  const toCompact = list => list.map(c => ({ id: c.id, risk: c.risk, requirement: clip(c.requirement, 110), materials: clip(c.materials, 70), locator: clip(c.locator, 40), quote: clip(c.quote, 110) }));
   const warnings = [];
-  if (truncated) warnings.push('条款较多，已按风险优先选取前 ' + MAX_ASSESS_CLAUSES + ' 条体检');
-  const userContent = JSON.stringify({
-    project: { title: clip(project && project.title, 80), meta: clip(project && project.meta, 500) },
-    profile: profile, assumptions: assumptions, clauses: compact,
-  });
-  let content;
-  try { content = await callAssessGateway(env, userContent); }
-  catch (e) {
-    const m = String(e && e.message || e);
-    return { status: 502, payload: { ok: false, error: 'gateway_error', detail: /abort/i.test(m) ? '体检调用超时' : '体检网关错误（' + m.slice(0, 40) + '）' } };
+  if (picked.length < clauses.length) warnings.push('本次仅体检最高风险/最相关 ' + picked.length + ' 条条款，其余需人工核对');
+  const buildUser = (list, strict) => {
+    const o = {
+      project: { title: clip(project && project.title, 80), meta: clip(project && project.meta, 500) },
+      profile: profile, assumptions: assumptions, clauses: toCompact(list),
+    };
+    if (strict) o.output_rule = '更严格：只输出完整闭合的纯 JSON，不要解释；items≤5，reason/gap/action≤20字，fix_plan≤2，总输出尽量短';
+    return JSON.stringify(o);
+  };
+  const call = async (list, strict) => {
+    try { return await callAssessGateway(env, buildUser(list, strict)); }
+    catch (e) {
+      const m = String(e && e.message || e);
+      const code = (m.match(/gateway_http_\d+/) || [])[0];
+      if (code && /_(402|429)$/.test(code)) return { quota: true, error: code, detail: 'AI 额度/频率暂时不足，请稍后再试' };
+      return { failed: true, detail: /abort/i.test(m) ? '体检调用超时' : '体检网关错误（' + m.slice(0, 40) + '）' };
+    }
+  };
+  let used = picked;
+  let att = await call(used, false);
+  if (att.quota) return { status: 502, payload: { ok: false, error: att.error, detail: att.detail } };
+  if (att.failed) return { status: 502, payload: { ok: false, error: 'gateway_error', detail: att.detail } };
+  let obj = null;
+  try { obj = parseObject(att.content); } catch (e) { /* 进入减半重试 */ }
+  if (!obj || att.finishReason === 'length') {
+    // 截断/解析失败：clauses 减半（10→5）＋更严格要求，重试一次
+    const half = used.slice(0, Math.max(1, Math.floor(used.length / 2)));
+    const att2 = await call(half, true);
+    if (att2.quota) return { status: 502, payload: { ok: false, error: att2.error, detail: att2.detail } };
+    if (!att2.failed) {
+      let obj2 = null;
+      try { obj2 = parseObject(att2.content); } catch (e) { /* 仍失败 */ }
+      if (obj2) { obj = obj2; used = half; warnings.push('首次输出过长/不完整，已减半至 ' + half.length + ' 条重试成功'); }
+    }
+    if (!obj) {
+      return { status: 502, payload: { ok: false, error: 'model_output_not_json', detail: '模型输出不是合法 JSON（已自动减半重试一次）。请稍后重试' } };
+    }
   }
-  let obj;
-  try { obj = parseObject(content); }
-  catch (e) { return { status: 502, payload: { ok: false, error: 'model_output_not_json', detail: '模型未返回合法 JSON' } }; }
+  const ids = new Set(used.map(c => c.id));
 
   const verdict = ASSESS_VERDICTS.indexOf(obj.verdict) !== -1 ? obj.verdict : 'unknown';
-  const summary = clip(obj.summary, 80);
+  const summary = clip(obj.summary, 50);
   const stageNames = ['形式评审', '资格评审', '响应性评审'];
   const stages = stageNames.map((name, i) => {
     const s = (Array.isArray(obj.stages) && obj.stages[i]) || {};
     const st = ASSESS_STAGE_STATUS.indexOf(s.status) !== -1 ? s.status : 'manual';
-    return { name: name, status: st, note: clip(s.note, 120) };
+    return { name: name, status: st, note: clip(s.note, 60) };
   });
   let dropped = 0; const items = [];
   if (Array.isArray(obj.items)) for (const it of obj.items) {
     if (!it || typeof it.clause_id !== 'string' || !ids.has(it.clause_id)) { dropped++; continue; }
+    if (items.length >= 8) break;
     const v = ASSESS_ITEM_VERDICTS.indexOf(it.verdict) !== -1 ? it.verdict : 'unknown';
     const conf = Math.max(0, Math.min(1, Number(it.confidence)));
-    items.push({ clause_id: it.clause_id, verdict: v, reason: clip(it.reason, 120), gap: clip(it.gap, 120), action: clip(it.action, 120), confidence: Number.isFinite(conf) ? conf : 0.5 });
+    items.push({ clause_id: it.clause_id, verdict: v, reason: clip(it.reason, 30), gap: clip(it.gap, 30), action: clip(it.action, 30), confidence: Number.isFinite(conf) ? conf : 0.5 });
   }
   if (dropped) warnings.push('丢弃 ' + dropped + ' 条引用了不存在条款的判定');
   const fix_plan = [];
   if (Array.isArray(obj.fix_plan)) for (const f of obj.fix_plan) {
-    if (!f) continue;
+    if (!f || fix_plan.length >= 3) continue;
     const cls = Array.isArray(f.clauses) ? f.clauses.filter(x => ids.has(x)) : [];
-    fix_plan.push({ change: clip(f.change, 120), effect: clip(f.effect, 120), clauses: cls, effort: ['低', '中', '高'].indexOf(f.effort) !== -1 ? f.effort : '中' });
+    fix_plan.push({ change: clip(f.change, 40), effect: clip(f.effect, 40), clauses: cls, effort: ['低', '中', '高'].indexOf(f.effort) !== -1 ? f.effort : '中' });
   }
-  const outWarnings = Array.isArray(obj.warnings) ? obj.warnings.filter(x => typeof x === 'string').map(x => clip(x, 120)).slice(0, 6) : [];
-  return { status: 200, payload: { ok: true, verdict, summary, stages, items, fix_plan, warnings: warnings.concat(outWarnings), assessedCount: compact.length, assumptions } };
+  const outWarnings = Array.isArray(obj.warnings) ? obj.warnings.filter(x => typeof x === 'string').map(x => clip(x, 60)).slice(0, 3) : [];
+  return { status: 200, payload: { ok: true, verdict, summary, stages, items, fix_plan, warnings: warnings.concat(outWarnings).slice(0, 3), assessedCount: used.length, assumptions } };
 }
 
 /* ---------- SCF 函数 URL 适配（事件格式 + CORS） ---------- */
