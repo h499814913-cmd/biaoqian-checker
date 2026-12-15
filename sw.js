@@ -1,10 +1,10 @@
 /* 标前自查官 · Service Worker
- * 更新方法：静态资源变更后递增 CACHE_NAME（如 biaoqian-v2）并提交，客户端即自动换新。
+ * 更新方法：静态资源变更后递增 CACHE_NAME（如 biaoqian-v3）并提交，客户端即自动换新。
  * 策略：同源 GET cache-first（命中即回；未命中走网络并写入缓存）；
  *       跨域请求（SCF AI 接口）与非 GET 一律不拦截、直接网络。
  * 路径全部相对 SW 自身位置，站点子路径 /biaoqian-checker/ 自动适配。
  */
-const CACHE_NAME = 'biaoqian-v1';
+const CACHE_NAME = 'biaoqian-v2';
 const PRECACHE = [
   './', './index.html', './styles.css', './app.js', './data.js', './api-config.js',
   './manifest.json',

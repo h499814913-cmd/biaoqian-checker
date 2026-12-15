@@ -1,7 +1,7 @@
 {
-  "name": "标前自查官 · 条款自查引擎",
+  "name": "标前自查官 · OPC 投标预检",
   "short_name": "标前自查官",
-  "description": "AI 招标文件废标风险自查引擎",
+  "description": "面向一人公司（OPC）的 AI 招标文件废标风险自查引擎",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
