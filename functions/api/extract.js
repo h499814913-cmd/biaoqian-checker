@@ -92,6 +92,7 @@ const SYSTEM_PROMPT = [
   'threshold/deadline 无则填 null；requirement 用一句话写清投标人必须做到什么（含具体数值/时点/份数）。',
   '只抽取文本中明确写出的要求，不要用常识补全。',
   '每批最多输出 12 条最重要的条款（优先废标/否决/无效级），务必输出完整闭合的 JSON 数组，控制长度避免被截断。',
+  '【章节：…】是章节标记、不是原文，source_quote 必须取自正文句子，严禁引用或包含【章节：标记行。',
 ].join('\n');
 
 async function callGateway(env, batchText) {
@@ -217,6 +218,7 @@ function sanitize(item, fullText, normFull) {
   if (!item || typeof item !== 'object') return null;
   const quote = typeof item.source_quote === 'string' ? item.source_quote.trim() : '';
   if (!quote) return null;
+  if (quote.indexOf('【章节：') !== -1) return null; // 章节标记非原文，丢弃
   // 校验一：去空白后必须是原文子串，否则丢弃
   if (normFull.indexOf(norm(quote)) === -1) return null;
   const isStarred = item.is_starred === true;
@@ -274,7 +276,9 @@ export async function onRequestPost(context) {
     const { batches, truncated } = makeBatches(cands);
     if (truncated) warnings.push('候选文本超过 ' + MAX_BATCHES + ' 批上限，已截取前部候选');
 
-    const normFull = norm(text);
+    // 去掉客户端插入的【章节：…】标记行，校验只针对真正的原文正文
+    const cleanText = text.split(/\r?\n/).filter(ln => !/^【章节：.*】\s*$/.test(ln.trim())).join('\n');
+    const normFull = norm(cleanText);
     const merged = [];
     const seenQuote = new Set();
     let dropped = 0;
@@ -296,7 +300,7 @@ export async function onRequestPost(context) {
       try { arr = parseArray(content); }
       catch (e) { batchErrors++; warnings.push('第 ' + (i + 1) + ' 批输出非JSON(len=' + String(content).length + ')：' + String(content).slice(0, 200)); continue; }
       for (const it of arr) {
-        const c = sanitize(it, text, normFull);
+        const c = sanitize(it, cleanText, normFull);
         if (!c) { dropped++; continue; }
         const k = norm(c.source_quote);
         if (seenQuote.has(k)) continue;
