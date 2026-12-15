@@ -133,9 +133,15 @@ async function callOnce(env, batchText) {
       throw new Error('gateway_http_' + res.status + ': ' + body.slice(0, 160));
     }
     const data = await res.json();
-    const content = data && data.choices && data.choices[0] && data.choices[0].message
-      ? data.choices[0].message.content : '';
-    return String(content || '');
+    const ch0 = data && data.choices && data.choices[0];
+    const msg = ch0 && ch0.message;
+    const content = msg ? String(msg.content || '') : '';
+    if (!content) {
+      throw new Error('empty_content finish=' + (ch0 && ch0.finish_reason) +
+        ' keys=' + (msg ? Object.keys(msg).join(',') : 'no-msg') +
+        ' raw=' + JSON.stringify(data).slice(0, 240));
+    }
+    return content;
   } finally {
     clearTimeout(timer);
   }
@@ -280,7 +286,7 @@ export async function onRequestPost(context) {
         batchErrors++;
         const msg = String(e && e.message || e);
         if (/abort/i.test(msg)) warnings.push('第 ' + (i + 1) + ' 批调用超时');
-        else warnings.push('第 ' + (i + 1) + ' 批网关错误：' + msg.slice(0, 120));
+        else warnings.push('第 ' + (i + 1) + ' 批网关错误：' + msg.slice(0, 300));
         continue;
       }
       let arr;
