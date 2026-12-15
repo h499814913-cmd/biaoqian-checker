@@ -14,6 +14,7 @@
     <p class="tagline">给一份招标文件，30 秒生成废标风险自查表，每条都带原文出处。</p>
   </div>
   <nav class="proj-switch no-print" id="projSwitch" aria-label="项目切换"></nav>
+  <button class="btn primary upload-btn no-print" id="btnUpload" type="button">上传招标文件</button>
 </header>
 
 <main class="wrap">
@@ -61,10 +62,31 @@
 
 <footer class="footer">
   <p class="disclaimer">以上为辅助筛查，不替代专业标书人员；判定请以招标文件原文为准。</p>
-  <p class="fineprint source-note">数据来源：由百度搭子从两份政府采购招标文件中自动抽取，共 184 条。</p>
+  <p class="fineprint source-note" id="sourceNote">数据来源：由百度搭子从两份政府采购招标文件中自动抽取，共 184 条。</p>
   <p class="fineprint" id="substantiveNote"></p>
   <p class="fineprint" id="pageNote"></p>
 </footer>
+
+<div id="uploadModal" class="modal-overlay" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="upTitle">
+    <h3 id="upTitle">上传招标文件 · AI 抽取条款</h3>
+    <p class="privacy">文本会发送到 AI 网关用于抽取，请勿上传含个人敏感信息的文件。</p>
+    <div class="up-row">
+      <input type="file" id="upFile" accept=".txt,.md,.docx,.pdf" aria-label="选择招标文件">
+      <button class="btn primary" id="btnExtract" type="button">开始抽取</button>
+      <button class="btn ghost" id="btnCloseUpload" type="button">关闭</button>
+    </div>
+    <p class="up-hint">支持 .txt / .md / .docx / .pdf，解析在浏览器本地完成；解析失败或不支持的格式可直接粘贴文本。</p>
+    <textarea id="upPaste" rows="6" placeholder="或直接粘贴招标文件文本（≤60000 字符）…" aria-label="粘贴招标文件文本"></textarea>
+    <ol id="upSteps" class="up-steps" aria-label="抽取进度">
+      <li>读取文件</li>
+      <li>抽取候选条款</li>
+      <li>AI 分析中</li>
+      <li>生成自查表</li>
+    </ol>
+    <div id="upError" class="up-error" role="alert" hidden></div>
+  </div>
+</div>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script src="data.js"></script>

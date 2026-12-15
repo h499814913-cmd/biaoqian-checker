@@ -91,7 +91,7 @@
     DATA.projects.forEach(function (p) {
       var b = document.createElement('button');
       b.type = 'button';
-      var s = SHORT[p.key] || { name: p.key, sub: '' };
+      var s = SHORT[p.key] || (p.fileName ? { name: '我的文件', sub: p.fileName } : { name: p.key, sub: '' });
       b.innerHTML = esc(s.name) + '<small>' + esc(s.sub) + ' · ' + p.clauses.length + ' 条</small>';
       if (p.key === state.proj) b.classList.add('active');
       b.setAttribute('aria-pressed', p.key === state.proj ? 'true' : 'false');
@@ -119,6 +119,12 @@
       li.textContent = a;
       ol.appendChild(li);
     });
+    var ab = $('actionsBlock');
+    if (ab) ab.style.display = (p.actions && p.actions.length) ? '' : 'none';
+    var sn = $('sourceNote');
+    if (sn) sn.textContent = p.fileName
+      ? '数据来源：由 AI 网关从《' + p.fileName + '》抽取，共 ' + p.clauses.length + ' 条；请逐条核对原文。'
+      : '数据来源：由百度搭子从两份政府采购招标文件中自动抽取，共 184 条。';
   }
 
   function counts() {
@@ -272,7 +278,7 @@
     var set = checked[state.proj] || {};
     var n = Object.keys(set).length;
     if (!n) { toast('当前项目没有已勾选的条款'); return; }
-    if (!window.confirm('确定清空「' + (SHORT[state.proj] || {}).name + '」的 ' + n + ' 条勾选记录？')) return;
+    if (!window.confirm('确定清空「' + ((SHORT[state.proj] || {}).name || project().title) + '」的 ' + n + ' 条勾选记录？')) return;
     checked[state.proj] = {};
     saveChecked(state.proj);
     document.querySelectorAll('#list input[type=checkbox]').forEach(function (cb) {
@@ -309,6 +315,7 @@
     var p = project();
     var payload = {
       app: DATA.app.name, project: p.title, exportedAt: new Date().toISOString(),
+      fileName: p.fileName || null, generatedAt: new Date().toISOString(),
       filter: state.filter, query: state.q, count: state.filtered.length,
       clauses: exportRows()
     };
@@ -393,6 +400,225 @@
     printSnapshot = null;
   }
 
+  /* ---------- upload / AI extract ---------- */
+  var UP_KEYWORDS = ('资格 资质 业绩 注册资本 证书 建造师 安全生产许可证 社保 财务 信用 失信 联合体 分包 ' +
+    '投标保证金 最高投标限价 招标控制价 投标有效期 工期 质保 缺陷责任期 付款 签字 盖章 签章 密封 正本 副本 ' +
+    '份数 装订 上传 开标 解密 截止时间 否决 无效 废标 不予受理 实质性 ★ ▲ 承诺函 原件 扫描件 联合体协议 ' +
+    '算术错误 备选方案').split(/\s+/);
+  var UP_HEAD = /^(第[一二三四五六七八九十百\d]+[章节卷部分]|[一二三四五六七八九十]+、|（[一二三四五六七八九十\d]+）|\d+(\.\d+)+[、.．\s]|附件\s*\d)/;
+  var UP_RISK = ['否决', '无效', '废标', '取消资格', '不予受理', '不得参加', '实质性', '★', '▲'];
+  var UP_MAX = 60000;
+  var FC_CN = { void_bid: '废标', score_deduction: '扣分', clarification: '需澄清', none: '未写明后果' };
+  var uploadSeq = 0;
+
+  function loadScript(src) {
+    return new Promise(function (res, rej) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.onload = res;
+      s.onerror = function () { rej(new Error('本地解析库加载失败：' + src)); };
+      document.head.appendChild(s);
+    });
+  }
+
+  async function parseDocx(buf) {
+    if (!window.JSZip) await loadScript('vendor/jszip.min.js');
+    var zip = await window.JSZip.loadAsync(buf);
+    var f = zip.file('word/document.xml');
+    if (!f) throw new Error('docx 缺少 word/document.xml，可能不是标准 Word 文件');
+    var xml = await f.async('string');
+    var doc = new DOMParser().parseFromString(xml, 'application/xml');
+    var W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    var ps = doc.getElementsByTagNameNS(W, 'p');
+    var lines = [];
+    for (var i = 0; i < ps.length; i++) {
+      var ts = ps[i].getElementsByTagNameNS(W, 't');
+      var t = '';
+      for (var j = 0; j < ts.length; j++) t += ts[j].textContent || '';
+      t = t.trim();
+      if (t) lines.push(t);
+    }
+    return lines.join('\n');
+  }
+
+  async function parsePdf(buf) {
+    if (!window.pdfjsLib) await loadScript('vendor/pdf.min.js');
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+    var pdf = await window.pdfjsLib.getDocument({ data: buf }).promise;
+    var out = [];
+    for (var i = 1; i <= pdf.numPages; i++) {
+      var page = await pdf.getPage(i);
+      var tc = await page.getTextContent();
+      var line = '';
+      tc.items.forEach(function (it) {
+        line += it.str;
+        if (it.hasEOL) { if (line.trim()) out.push(line.trim()); line = ''; }
+      });
+      if (line.trim()) out.push(line.trim());
+    }
+    return out.join('\n');
+  }
+
+  /* 客户端候选筛选：与服务端同规则（章节切分 + 关键词 + 去重 + 风险优先） */
+  function pickClient(text) {
+    var lines = String(text).split(/\r?\n/);
+    var out = [], seen = {}, sec = '';
+    for (var i = 0; i < lines.length; i++) {
+      var t = lines[i].trim();
+      if (!t) continue;
+      if (UP_HEAD.test(t) && t.length <= 60) { sec = t; continue; }
+      if (t.length < 8) continue;
+      var hit = false;
+      for (var k = 0; k < UP_KEYWORDS.length; k++) { if (t.indexOf(UP_KEYWORDS[k]) !== -1) { hit = true; break; } }
+      if (!hit || seen[t]) continue;
+      seen[t] = 1;
+      var pri = 0;
+      for (var r = 0; r < UP_RISK.length; r++) { if (t.indexOf(UP_RISK[r]) !== -1) pri++; }
+      out.push({ sec: sec, t: t, pri: pri });
+    }
+    return out;
+  }
+
+  function buildPayload(cands) {
+    var ordered = cands.slice().sort(function (a, b) { return (b.pri > 0 ? 1 : 0) - (a.pri > 0 ? 1 : 0); });
+    var parts = [], len = 0, lastSec = null, truncated = false;
+    for (var i = 0; i < ordered.length; i++) {
+      var c = ordered[i];
+      var head = (c.sec && c.sec !== lastSec) ? '【章节：' + c.sec + '】\n' : '';
+      var piece = head + c.t + '\n';
+      if (len + piece.length > UP_MAX) { truncated = true; continue; }
+      if (head) lastSec = c.sec;
+      parts.push(piece);
+      len += piece.length;
+    }
+    return { text: parts.join(''), truncated: truncated, count: parts.length };
+  }
+
+  function setStep(n) {
+    var lis = document.querySelectorAll('#upSteps li');
+    lis.forEach(function (li, i) {
+      li.classList.remove('active', 'done');
+      if (i + 1 < n) li.classList.add('done');
+      else if (i + 1 === n) li.classList.add('active');
+    });
+  }
+
+  function upError(msg) {
+    var box = $('upError');
+    box.textContent = msg;
+    box.hidden = false;
+  }
+
+  function mapClause(it, key, idx) {
+    var note = [];
+    if (it.acceptance_criteria) note.push(it.acceptance_criteria);
+    if (it.threshold) note.push('阈值：' + it.threshold);
+    if (it.deadline) note.push('时限：' + it.deadline);
+    if (typeof it.confidence === 'number' && it.confidence < 0.6) note.push('模型置信度较低，请重点核对');
+    var id = key + '-' + String(idx + 1);
+    while (id.length < key.length + 4) id = key + '-0' + id.slice(key.length + 1);
+    return {
+      id: id,
+      risk: it.risk_level || 'yellow',
+      substantive: !!it.is_starred,
+      requirement: it.requirement || '',
+      materials: it.evidence_required || '原文未指定',
+      locator: it.source_section || '未标注章节',
+      quote: it.source_quote || '',
+      basis: (FC_CN[it.fail_consequence] || it.fail_consequence || '') + (it.risk_reason ? '；' + it.risk_reason : ''),
+      note: note.join('；'),
+      hr: !!it.needs_human_review
+    };
+  }
+
+  function addUploadedProject(res, filename, truncated) {
+    uploadSeq++;
+    var key = 'U' + uploadSeq;
+    var clauses = res.clauses.map(function (it, i) { return mapClause(it, key, i); });
+    var c = { red: 0, yellow: 0, green: 0, hr: 0 };
+    clauses.forEach(function (x) { c[x.risk]++; if (x.hr) c.hr++; });
+    var metaItems = ['AI 抽取', '共 ' + clauses.length + ' 条',
+      '红 ' + c.red + ' / 黄 ' + c.yellow + ' / 绿 ' + c.green, '需人工确认 ' + c.hr + ' 条'];
+    if (truncated) metaItems.push('候选已按风险优先截取至 6 万字符');
+    DATA.projects.push({
+      key: key,
+      title: '我的文件 · ' + filename,
+      fileName: filename,
+      generatedAt: new Date().toISOString(),
+      meta: '由 AI 从《' + filename + '》抽取，共 ' + clauses.length + ' 条；请逐条核对原文',
+      metaItems: metaItems,
+      actions: [],
+      clauses: clauses
+    });
+    checked[key] = {};
+    switchProject(key);
+  }
+
+  function closeModal() { var m = $('uploadModal'); if (m) m.hidden = true; }
+
+  async function runExtract() {
+    var errBox = $('upError');
+    errBox.hidden = true; errBox.textContent = '';
+    var fileInput = $('upFile');
+    var file = fileInput.files && fileInput.files[0];
+    var filename, text;
+    try {
+      setStep(1);
+      if (file) {
+        filename = file.name;
+        var ext = (filename.split('.').pop() || '').toLowerCase();
+        var buf = await file.arrayBuffer();
+        if (ext === 'txt' || ext === 'md') text = new TextDecoder('utf-8').decode(buf);
+        else if (ext === 'docx') text = await parseDocx(buf);
+        else if (ext === 'pdf') text = await parsePdf(buf);
+        else throw new Error('不支持的格式 .' + ext + '，请直接粘贴文本');
+      } else {
+        text = $('upPaste').value || '';
+        filename = '粘贴文本';
+      }
+      if (!text.trim()) throw new Error('文件为空或粘贴内容为空');
+      setStep(2);
+      var cands = pickClient(text);
+      if (!cands.length) throw new Error('未筛出候选条款，请粘贴含资格/保证金/否决等关键内容的章节');
+      var payload = buildPayload(cands);
+      setStep(3);
+      var res = await fetch('/api/extract', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: payload.text, filename: filename })
+      });
+      var data = await res.json().catch(function () { return null; });
+      if (!res.ok || !data || !data.ok) {
+        var d = data && data.detail ? data.detail : ('HTTP ' + res.status);
+        throw new Error((data && data.error ? data.error + '：' : '') + d);
+      }
+      setStep(4);
+      addUploadedProject(data, filename, payload.truncated);
+      setStep(5);
+      setTimeout(closeModal, 500);
+      toast('已生成自查表：' + data.clauseCount + ' 条' +
+        (data.warnings && data.warnings.length ? '（' + data.warnings.length + ' 条提示）' : ''));
+    } catch (e) {
+      var msg = String(e && e.message || e);
+      if (location.protocol === 'file:' && /fetch|network|load/i.test(msg)) {
+        msg = '当前为本地 file:// 模式，无法调用 AI 接口；请部署后使用，或直接浏览预置项目。';
+      }
+      upError(msg);
+    }
+  }
+
+  function wireUpload() {
+    var btn = $('btnUpload'), modal = $('uploadModal');
+    if (!btn || !modal) return;
+    btn.addEventListener('click', function () { modal.hidden = false; });
+    $('btnCloseUpload').addEventListener('click', closeModal);
+    modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
+    $('btnExtract').addEventListener('click', runExtract);
+    $('upFile').addEventListener('change', function () {
+      if (this.files && this.files[0]) $('upPaste').value = '';
+    });
+  }
+
   /* ---------- init ---------- */
   function init() {
     var saved = lsGet(LS_PROJ, DATA.projects[0].key);
@@ -413,6 +639,7 @@
     $('btnJson').addEventListener('click', exportJSON);
     $('btnCsv').addEventListener('click', exportCSV);
     $('btnMd').addEventListener('click', copyMarkdown);
+    wireUpload();
     window.addEventListener('beforeprint', beforePrint);
     window.addEventListener('afterprint', afterPrint);
 

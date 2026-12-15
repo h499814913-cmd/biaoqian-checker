@@ -1,23 +1,24 @@
 # 标前自查官（条款自查引擎）
 
 给一份招标文件，30 秒生成废标风险自查表，每条都带原文出处。
-面向没有专职标书员的中小企业老板 / 文员。本轮为 MVP（自查表浏览器）；「录入企业信息 → 自动判定」留到下一轮。
+面向没有专职标书员的中小企业老板 / 文员。内置两个预置项目，并支持**上传 / 粘贴自己的招标文件 → AI 抽取条款 → 生成自查表**。
 
 > 以上为辅助筛查，不替代专业标书人员；判定请以招标文件原文为准。
 
 ## 在线使用
 
-打开部署后的 URL 即可使用，无需安装、无需登录、无后端。
+打开部署后的 URL 即可使用，无需安装、无需登录。预置项目为纯静态浏览；「上传招标文件 → AI 抽取」需要一个 EdgeOne Edge Function（`/api/extract`）与 AI 网关环境变量，见下文「AI 抽取后端」。
 
 ## 功能
 
-- **项目切换**：项目一（洛龙区吕望小区安居项目(一期)供水工程 EPC，98 条）/ 项目二（汝阳县 S240 线大虎岭隧道至洛峪段改建工程，86 条），顶部展示招标人、最高限价、工期、投标有效期等项目信息。
+- **上传招标文件 / AI 抽取**：顶部「上传招标文件」入口，支持 `.txt / .md / .docx / .pdf`，解析在浏览器本地完成（docx 用 JSZip、pdf 用 pdf.js，两库已本地打包进 `vendor/`，不走外网 CDN）；解析失败或不支持的格式可直接粘贴文本。四步可见进度：读取文件 → 抽取候选条款 → AI 分析中 → 生成自查表。成功后新增「我的文件 · <文件名>」项目 tab，复用全部卡片 / 统计 / 筛选 / 搜索 / 勾选 / 导出组件。**隐私提示：文本会发送到 AI 网关用于抽取，请勿上传含个人敏感信息的文件。**
+- **项目切换**：项目一（洛龙区吕望小区安居项目(一期)供水工程 EPC，98 条）/ 项目二（汝阳县 S240 线大虎岭隧道至洛峪段改建工程，86 条），顶部展示招标人、最高限价、工期、投标有效期等项目信息；上传生成的项目动态追加，预置项目数据不变。
 - **统计卡片**：总条数 / 红线 / 黄线 / 绿线 / 需人工确认，点击卡片可直接筛选。
 - **筛选 + 搜索**：全部 | 红线 | 黄线 | 绿线 | 需人工确认；搜索框匹配条款要求、编号、需备材料。
 - **条款卡片**：勾选框、编号、风险徽章、「实质性」徽章、条款要求、需备材料、章节出处、原文引用（折叠）、判定依据（折叠）、需人工确认标记。
 - **勾选进度**：保存在浏览器 localStorage，顶部显示「已完成 x / y」，刷新不丢，可一键清空（按项目分别保存）。
 - **必须立刻处理的三件事**：每个项目最要紧的三条红线事项。
-- **导出**：打印（自动隐藏按钮、黑白友好、自动展开引用）、导出 JSON、导出 CSV（带 BOM，Excel 直接打开）、复制 Markdown 清单。导出范围为当前筛选结果。
+- **导出**：打印（自动隐藏按钮、黑白友好、自动展开引用）、导出 JSON（含 `fileName`、`generatedAt`）、导出 CSV（带 BOM，Excel 直接打开）、复制 Markdown 清单。导出范围为当前筛选结果。
 - **响应式**：手机可用；大屏（≥1600px）自动放大字号。
 - **性能**：184 条分批懒渲染（IntersectionObserver，每批 30 条），首屏不卡。
 
@@ -47,13 +48,38 @@ npx serve .
 
 ```
 biaoqian-checker/
-├── index.html      # 页面骨架
-├── styles.css      # 样式（含响应式与打印样式）
-├── app.js          # 全部交互逻辑（原生 JS，无依赖）
-├── data.js         # ★ 数据文件：184 条条款 + 项目信息 + 三件事 + 声明文案
-├── build_data.py   # 数据生成脚本（从原始自查表 HTML 重新生成 data.js）
+├── index.html              # 页面骨架（含上传弹窗）
+├── styles.css              # 样式（含响应式、打印、上传弹窗）
+├── app.js                  # 全部交互逻辑 + 上传/解析/候选筛选/动态项目（原生 JS）
+├── data.js                 # ★ 预置数据：184 条条款 + 项目信息 + 三件事 + 声明文案
+├── build_data.py           # 数据生成脚本（从原始自查表 HTML 重新生成 data.js）
+├── functions/api/extract.js # EdgeOne Edge Function：POST /api/extract，AI 抽取 + 服务端双校验
+├── vendor/                 # 本地打包的解析库（不走 CDN）
+│   ├── jszip.min.js        # docx 解压
+│   ├── pdf.min.js          # pdf.js 主库
+│   └── pdf.worker.min.js   # pdf.js worker
 └── README.md
 ```
+
+## AI 抽取后端
+
+`functions/api/extract.js` 按 EdgeOne Makers Edge Functions 约定导出 `onRequestPost(context)`，运行于 V8 边缘运行时（非 Node.js）。流程：
+
+1. 接收 `POST { text, filename? }`；校验 `text` 非空、长度 ≤ 60000 字符，超出返回 400。
+2. **规则预筛**：按章节标题切分 + 关键词（资格/资质/保证金/否决/废标/实质性/★/▲ 等）筛候选句段，保留章节名、去重；每批 ≤ 20000 字符、最多 3 批。
+3. 调 OpenAI 兼容 `/chat/completions`（`temperature 0.1`、`max_tokens 4000`、要求只输出 JSON 数组）。
+4. **服务端双校验（不信任模型）**：① `source_quote` 去空白后必须是原文子串，否则丢弃；② `risk_level` 服务端重算——引用/所在段落含「否决/无效/废标/取消资格/不予受理/不得参加」或 `is_starred` → red，明确「加分」→ green，否则 yellow。
+5. 合并去重，返回 `{ ok, filename, clauseCount, clauses, warnings }`；失败返回结构化 `{ ok:false, error, detail }`（缺 key / 超时 / 模型错误 / 无有效条款），不崩溃。
+
+**环境变量（只在服务端 `context.env` 读取，严禁写进前端、仓库、README 或任何文件）：**
+
+| 变量名 | 用途 |
+| --- | --- |
+| `AI_GATEWAY_API_KEY` | AI 网关鉴权密钥 |
+| `AI_GATEWAY_BASE_URL` | OpenAI 兼容网关基址 |
+| `AI_GATEWAY_MODEL` | 抽取所用模型标识 |
+
+这三个值在 EdgeOne Makers 控制台的环境变量中配置；代码与文档只引用变量名，不含任何取值。本地 `makers dev / deploy` 默认会把网关密钥同步进 `.env`，如需避免落盘可加 `--skip-ai-gateway-sync --skip-env-sync`（`.env` 已在 `.gitignore` 中）。
 
 ## 怎么改条款数据
 
@@ -103,10 +129,12 @@ EdgeOne Makers（本项目所用）：
 ```bash
 npm install -g edgeone@1.7.3   # 或 npx -y edgeone@1.7.3
 export PAGES_SOURCE=skills
-edgeone makers deploy --json            # 已登录
+edgeone makers deploy --json --skip-ai-gateway-sync   # 已登录；避免把网关密钥写进本地 .env
 # 或免登录发布（60 分钟内可认领）：
 edgeone makers deploy --anonymous --json
 ```
+
+部署后站点根目录即本目录，`functions/` 会被自动打包为边缘函数，`/api/extract` 随站点一同上线。AI 网关环境变量需先在控制台配置。
 
 ## 边界声明
 
