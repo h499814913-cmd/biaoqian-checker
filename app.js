@@ -83,6 +83,8 @@
       }
       return true;
     });
+    var rc = $('resultCount');
+    if (rc) rc.textContent = '共 ' + state.filtered.length + ' 条';
   }
 
   /* ---------- render: static parts ---------- */
@@ -141,20 +143,29 @@
   function renderStats() {
     var c = counts();
     var defs = [
-      { k: 'all', cls: 'total', lbl: '总条数' },
-      { k: 'red', cls: 'red', lbl: '红线 · 废标级' },
-      { k: 'yellow', cls: 'yellow', lbl: '黄线 · 需澄清' },
-      { k: 'green', cls: 'green', lbl: '绿线 · 加分项' },
-      { k: 'hr', cls: 'hr', lbl: '需人工确认' }
+      { k: 'all', lbl: '总条数', accent: '#1F5FA8', bg: '#EEF4FE' },
+      { k: 'red', lbl: '红线 · 废标级', accent: '#C0392B', bg: '#FBEFED' },
+      { k: 'yellow', lbl: '黄线 · 需澄清', accent: '#B7791F', bg: '#FBF3E2' },
+      { k: 'green', lbl: '绿线 · 加分项', accent: '#2E7D32', bg: '#EBF4EC' },
+      { k: 'hr', lbl: '需人工确认', accent: '#4C5F76', bg: '#F1F5F9' }
     ];
     var box = $('stats');
     box.innerHTML = '';
     defs.forEach(function (d) {
       var el = document.createElement('div');
-      el.className = 'stat ' + d.cls + (state.filter === d.k ? ' selected' : '');
-      el.innerHTML = '<div class="num">' + c[d.k] + '</div><div class="lbl">' + d.lbl + '</div>';
+      el.className = 'stat' + (state.filter === d.k ? ' active' : '');
+      el.style.setProperty('--accent', d.accent);
+      el.style.setProperty('--accent-bg', d.bg);
+      el.innerHTML = '<div class="num">' + c[d.k] + '</div><div class="label">' + d.lbl + '</div>';
       el.title = '点击按此筛选';
+      el.setAttribute('role', 'button');
+      el.setAttribute('tabindex', '0');
+      el.setAttribute('aria-pressed', state.filter === d.k ? 'true' : 'false');
+      el.setAttribute('aria-label', d.lbl + ' ' + c[d.k] + ' 条，点击筛选');
       el.addEventListener('click', function () { setFilter(d.k); });
+      el.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFilter(d.k); }
+      });
       box.appendChild(el);
     });
   }
@@ -174,7 +185,7 @@
       b.className = state.filter === d.k ? 'active' : '';
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', state.filter === d.k ? 'true' : 'false');
-      b.innerHTML = esc(d.lbl) + '<span class="cnt">' + c[d.k] + '</span>';
+      b.innerHTML = esc(d.lbl) + '<span class="pill-count">' + c[d.k] + '</span>';
       b.addEventListener('click', function () { setFilter(d.k); });
       box.appendChild(b);
     });
@@ -194,22 +205,29 @@
   function cardHTML(c) {
     var set = checked[state.proj] || {};
     var done = !!set[c.id];
-    var badges = '<span class="badge ' + c.risk + '">' + RISK_CN[c.risk] + '</span>';
-    if (c.substantive) badges += '<span class="badge sub" title="判定标记，非原文符号">实质性</span>';
+    var badges = '<span class="badge risk ' + c.risk + '">' + RISK_CN[c.risk] + '</span>';
+    if (c.substantive) badges += '<span class="badge subst" title="判定标记，非原文符号">实质性</span>';
     if (c.hr) badges += '<span class="badge hr">需人工确认</span>';
     var note = c.note ? '<p class="note">说明：' + esc(c.note) + '</p>' : '';
-    return '<article class="card risk-' + c.risk + (done ? ' done' : '') + '" data-id="' + esc(c.id) + '">' +
-      '<label class="check" title="勾选表示已自查完成"><input type="checkbox" data-id="' + esc(c.id) + '"' +
-      (done ? ' checked' : '') + ' aria-label="勾选 ' + esc(c.id) + '"></label>' +
-      '<div class="card-main">' +
-      '<div class="card-head"><span class="cid">' + esc(c.id) + '</span>' + badges + '</div>' +
-      '<p class="req">' + esc(c.requirement) + '</p>' +
-      '<p class="mat"><b>需备材料：</b>' + esc(c.materials) + '</p>' +
-      '<p class="loc"><b>出处：</b>' + esc(c.locator) + '</p>' +
-      '<details class="quote"' + (state.expandAll ? ' open' : '') + '><summary>原文引用</summary><blockquote>' + esc(c.quote) + '</blockquote></details>' +
-      '<details class="basis"' + (state.expandAll ? ' open' : '') + '><summary>判定依据</summary><blockquote>' + esc(c.basis) + '</blockquote></details>' +
-      note +
-      '</div></article>';
+    var open = state.expandAll ? ' open' : '';
+    var chev = '<svg class="ic chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+    return '<article class="card' + (done ? ' done' : '') + '" data-id="' + esc(c.id) + '" data-risk="' + c.risk + '">' +
+      '<div class="card-head">' +
+      '<label class="check-wrap" title="勾选表示已自查完成">' +
+      '<input type="checkbox" class="clause-check" data-id="' + esc(c.id) + '"' + (done ? ' checked' : '') + ' aria-label="勾选 ' + esc(c.id) + '">' +
+      '<span class="checkmark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg></span>' +
+      '</label>' +
+      '<div class="card-titles">' +
+      '<div class="card-meta"><span class="code">' + esc(c.id) + '</span>' + badges + '</div>' +
+      '<p class="requirement">' + esc(c.requirement) + '</p>' +
+      '</div></div>' +
+      '<div class="card-info">' +
+      '<span class="info-item"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></svg><b>需备材料</b><span>' + esc(c.materials) + '</span></span>' +
+      '<span class="info-item"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg><b>出处</b><span>' + esc(c.locator) + '</span></span>' +
+      '</div>' +
+      '<details class="quote"' + open + '><summary>' + chev + '原文引用</summary><div class="detail-body"><blockquote>' + esc(c.quote) + '</blockquote></div></details>' +
+      '<details class="basis"' + open + '><summary>' + chev + '判定依据</summary><div class="detail-body"><p class="basis-text">' + esc(c.basis) + '</p>' + note + '</div></details>' +
+      '</article>';
   }
 
   function renderChunk() {
@@ -611,13 +629,59 @@
   function wireUpload() {
     var btn = $('btnUpload'), modal = $('uploadModal');
     if (!btn || !modal) return;
-    btn.addEventListener('click', function () { modal.hidden = false; });
+    var dz = $('dropZone'), fi = $('upFile'), fn = $('upFileName');
+    function showFile(f) {
+      if (!fn) return;
+      if (f) { fn.textContent = '已选择：' + f.name; fn.hidden = false; }
+      else { fn.textContent = ''; fn.hidden = true; }
+    }
+    btn.addEventListener('click', function () {
+      modal.hidden = false;
+      setStep(0);
+      var eb = $('upError'); eb.hidden = true; eb.textContent = '';
+    });
     $('btnCloseUpload').addEventListener('click', closeModal);
     modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
     $('btnExtract').addEventListener('click', runExtract);
-    $('upFile').addEventListener('change', function () {
-      if (this.files && this.files[0]) $('upPaste').value = '';
+    fi.addEventListener('change', function () {
+      var f = this.files && this.files[0];
+      showFile(f);
+      if (f) $('upPaste').value = '';
     });
+    $('upPaste').addEventListener('input', function () {
+      if (this.value) { fi.value = ''; showFile(null); }
+    });
+    if (dz) {
+      dz.addEventListener('click', function () { fi.click(); });
+      dz.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fi.click(); }
+      });
+      ['dragenter', 'dragover'].forEach(function (ev) {
+        dz.addEventListener(ev, function (e) { e.preventDefault(); dz.classList.add('dragover'); });
+      });
+      ['dragleave', 'drop'].forEach(function (ev) {
+        dz.addEventListener(ev, function (e) { e.preventDefault(); dz.classList.remove('dragover'); });
+      });
+      dz.addEventListener('drop', function (e) {
+        var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) { fi.files = e.dataTransfer.files; showFile(f); $('upPaste').value = ''; }
+      });
+    }
+  }
+
+  function wireExportMenu() {
+    var wrap = $('exportMenu'), btn = $('btnExportMenu'), list = $('exportMenuList');
+    if (!wrap || !btn || !list) return;
+    function close() { list.hidden = true; btn.setAttribute('aria-expanded', 'false'); }
+    btn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      var willOpen = list.hidden;
+      list.hidden = !willOpen;
+      btn.setAttribute('aria-expanded', String(willOpen));
+    });
+    list.addEventListener('click', function () { close(); });
+    document.addEventListener('click', function (e) { if (!wrap.contains(e.target)) close(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
   }
 
   /* ---------- init ---------- */
@@ -641,6 +705,7 @@
     $('btnCsv').addEventListener('click', exportCSV);
     $('btnMd').addEventListener('click', copyMarkdown);
     wireUpload();
+    wireExportMenu();
     window.addEventListener('beforeprint', beforePrint);
     window.addEventListener('afterprint', afterPrint);
 
