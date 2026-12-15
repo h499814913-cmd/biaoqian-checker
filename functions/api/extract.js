@@ -284,7 +284,7 @@ export async function onRequestPost(context) {
       }
       let arr;
       try { arr = parseArray(content); }
-      catch (e) { batchErrors++; warnings.push('第 ' + (i + 1) + ' 批模型输出不是合法 JSON 数组'); continue; }
+      catch (e) { batchErrors++; warnings.push('第 ' + (i + 1) + ' 批输出非JSON(len=' + String(content).length + ')：' + String(content).slice(0, 200)); continue; }
       for (const it of arr) {
         const c = sanitize(it, text, normFull);
         if (!c) { dropped++; continue; }
