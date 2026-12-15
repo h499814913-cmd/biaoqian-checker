@@ -395,6 +395,37 @@ svg.ic {
   display: flex; align-items: center; justify-content: center;
 }
 
+/* ---------- upload mode select ---------- */
+.up-mode { display: flex; gap: 8px; margin: 0 0 14px; }
+.up-mode[hidden] { display: none; }
+.up-mode-btn {
+  flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  padding: 10px 12px; min-height: 56px; text-align: left;
+  background: #FBFCFE; border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
+  transition: background var(--t), border-color var(--t), box-shadow var(--t);
+}
+.up-mode-btn b { font-size: 13px; font-weight: 700; color: var(--dim); }
+.up-mode-btn small { font-size: 11px; color: var(--faint); overflow-wrap: anywhere; }
+.up-mode-btn:hover { border-color: #C9D6EA; }
+.up-mode-btn.active { background: var(--brand-soft); border-color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand); }
+.up-mode-btn.active b { color: var(--brand-deep); }
+#upInputArea[hidden] { display: none; }
+#upActions[hidden] { display: none; }
+
+/* ---------- send preview ---------- */
+.up-preview { margin-top: 16px; }
+.up-preview[hidden] { display: none; }
+.up-preview-sum { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--brand-deep); overflow-wrap: anywhere; }
+.up-preview-details { border: 1px solid var(--line); border-radius: 10px; background: #FBFCFE; }
+.up-preview-details summary { cursor: pointer; list-style: none; padding: 8px 12px; min-height: 36px; font-size: 12px; font-weight: 600; color: var(--dim); }
+.up-preview-details summary::-webkit-details-marker { display: none; }
+.up-preview-details pre {
+  margin: 0; padding: 10px 12px; max-height: 220px; overflow: auto;
+  font-size: 12px; line-height: 1.6; color: var(--dim);
+  white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit;
+  border-top: 1px solid var(--line);
+}
+
 /* ---------- toast ---------- */
 .toast {
   position: fixed; left: 50%; bottom: 32px; z-index: 300;
@@ -414,6 +445,9 @@ svg.ic {
 .disclaimer svg.ic { color: var(--brand-deep); position: relative; top: 3px; }
 .source-note { margin: 8px 0 0; font-size: 12px; color: var(--faint); }
 .fineprint { margin: 4px 0 0; font-size: 12px; color: var(--faint); overflow-wrap: anywhere; }
+.footer-privacy { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.footer-privacy .fineprint { margin: 0; flex: 1 1 240px; }
+.footer-privacy .btn { flex: none; }
 
 /* ---------- responsive ---------- */
 @media (max-width: 900px) {

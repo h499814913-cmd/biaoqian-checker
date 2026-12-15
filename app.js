@@ -429,6 +429,9 @@
   var UP_MAX = 60000;
   var FC_CN = { void_bid: '废标', score_deduction: '扣分', clarification: '需澄清', none: '未写明后果' };
   var uploadSeq = 0;
+  var upMode = 'ai';        // 'ai' | 'local'
+  var maskMaps = {};        // projKey -> { placeholder: original }
+  var pendingSend = null;   // 待确认发送的脱敏 payload
 
   function loadScript(src) {
     return new Promise(function (res, rej) {
@@ -513,6 +516,119 @@
     return { text: parts.join(''), truncated: truncated, count: parts.length };
   }
 
+  /* ---------- 脱敏（仅 AI 精析路径，全部在本地完成；金额不脱敏） ---------- */
+  function desensitize(text) {
+    var map = {}, rev = {}, counters = {}, count = 0;
+    function mask(val, cat) {
+      if (!val) return val;
+      if (rev[val]) return rev[val];
+      counters[cat] = (counters[cat] || 0) + 1;
+      var ph = '[' + cat + counters[cat] + ']';
+      map[ph] = val; rev[val] = ph; count++;
+      return ph;
+    }
+    var s = String(text);
+    s = s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, function (m) { return mask(m, '邮箱'); });
+    s = s.replace(/(^|[^0-9A-Za-z])([0-9A-HJ-NPQRTUWXY]{18})(?![0-9A-Za-z])/g, function (m, p, code) { return p + mask(code, '信用代码'); });
+    s = s.replace(/(^|[^0-9])(1[3-9]\d{9})(?![0-9])/g, function (m, p, num) { return p + mask(num, '电话'); });
+    s = s.replace(/(^|[^0-9])(0\d{2,3}-?\d{7,8})(?![0-9])/g, function (m, p, num) { return p + mask(num, '电话'); });
+    s = s.replace(/(^|[^0-9])(\d{16,19})(?![0-9])/g, function (m, p, num) { return p + mask(num, '账号'); });
+    s = s.replace(/[一-龥A-Za-z0-9（）()·]{2,40}?(?:股份有限公司|有限责任公司|有限公司|设计院|研究院|中心)/g, function (m) { return mask(m, '公司名'); });
+    s = s.replace(/(法定代表人|授权代表|项目经理|建造师|姓名)\s*[:：]\s*([一-龥]{2,4})/g, function (m, label, name) { return label + '：' + mask(name, '人名'); });
+    return { text: s, map: map, count: count };
+  }
+  function restoreMasked(str, map) {
+    var s = String(str == null ? '' : str);
+    if (!map) return s;
+    return s.replace(/\[(?:公司名|信用代码|人名|电话|邮箱|账号)\d+\]/g, function (ph) {
+      return map[ph] != null ? map[ph] : ph;
+    });
+  }
+
+  /* ---------- 本地初筛（不联网，复用 pickClient 规则） ---------- */
+  function localRisk(t) {
+    if (/★|▲|实质性/.test(t)) return 'red';
+    for (var i = 0; i < UP_RISK.length; i++) { if (t.indexOf(UP_RISK[i]) !== -1) return 'red'; }
+    if (/加分/.test(t)) return 'green';
+    return 'yellow';
+  }
+  function addLocalProject(cands, filename) {
+    uploadSeq++;
+    var key = 'U' + uploadSeq;
+    var ordered = cands.slice().sort(function (a, b) { return (b.pri > 0 ? 1 : 0) - (a.pri > 0 ? 1 : 0); });
+    var clauses = ordered.map(function (c, i) {
+      var id = key + '-' + String(i + 1);
+      while (id.length < key.length + 4) id = key + '-0' + id.slice(key.length + 1);
+      var risk = localRisk(c.t);
+      return {
+        id: id, risk: risk,
+        substantive: /实质性|★|▲/.test(c.t),
+        requirement: c.t,
+        materials: '原文未指定',
+        locator: c.sec || '未标注章节',
+        quote: c.t,
+        basis: '本地规则初筛（未调用 AI）：命中招标关键词，按后果词判定为' + RISK_CN[risk] + '；请逐条人工核对原文。',
+        note: '', hr: true
+      };
+    });
+    var c = { red: 0, yellow: 0, green: 0, hr: 0 };
+    clauses.forEach(function (x) { c[x.risk]++; if (x.hr) c.hr++; });
+    DATA.projects.push({
+      key: key,
+      title: '我的文件 · 本地初筛 · ' + filename,
+      fileName: filename,
+      generatedAt: new Date().toISOString(),
+      local: true,
+      meta: '本地初筛 · 未调用 AI · 请逐条人工核对',
+      metaItems: ['本地初筛', '未调用 AI', '共 ' + clauses.length + ' 条',
+        '红 ' + c.red + ' / 黄 ' + c.yellow + ' / 绿 ' + c.green, '需人工确认 ' + c.hr + ' 条'],
+      actions: [],
+      clauses: clauses
+    });
+    checked[key] = {};
+    switchProject(key);
+  }
+
+  /* ---------- 清除本机数据（二次确认，不刷新页面） ---------- */
+  function clearLocalData() {
+    if (!window.confirm('确定清除本机数据？将清空所有勾选记录、上传生成的项目与脱敏映射。本机数据只存在你的浏览器里，不会上传到服务器。')) return;
+    try {
+      var keys = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf('bq.') === 0) keys.push(k);
+      }
+      keys.forEach(function (k) { localStorage.removeItem(k); });
+    } catch (e) { /* 隐私模式静默 */ }
+    DATA.projects = DATA.projects.filter(function (p) { return p.key === 'A' || p.key === 'B'; });
+    checked = {};
+    DATA.projects.forEach(function (p) { checked[p.key] = {}; });
+    maskMaps = {};
+    uploadSeq = 0;
+    pendingSend = null;
+    state.proj = 'A'; state.filter = 'all'; state.q = ''; state.expandAll = false;
+    $('searchInput').value = '';
+    $('btnExpand').textContent = '展开全部引用';
+    renderSwitch(); renderInfo(); renderStats(); renderTabs(); renderProgress(); renderList();
+    toast('已清除本机数据');
+  }
+
+  /* ---------- 发送前预览 ---------- */
+  function showPreview(maskedText, count, sendChars) {
+    $('upInputArea').hidden = true;
+    $('upMode').hidden = true;
+    $('upActions').hidden = true;
+    $('upPreview').hidden = false;
+    $('upPreviewSum').textContent = '即将发送的脱敏文本（约 ' + sendChars + ' 字，已隐藏 ' + count + ' 处敏感信息）';
+    $('upPreviewText').textContent = maskedText;
+  }
+  function hidePreview() {
+    var pv = $('upPreview'); if (pv) pv.hidden = true;
+    var ia = $('upInputArea'); if (ia) ia.hidden = false;
+    var um = $('upMode'); if (um) um.hidden = false;
+    var ua = $('upActions'); if (ua) ua.hidden = false;
+  }
+
   function setStep(n) {
     var lis = document.querySelectorAll('#upSteps li');
     lis.forEach(function (li, i) {
@@ -550,7 +666,7 @@
     };
   }
 
-  function addUploadedProject(res, filename, truncated) {
+  function addUploadedProject(res, filename, truncated, map) {
     uploadSeq++;
     var key = 'U' + uploadSeq;
     var clauses = res.clauses.map(function (it, i) { return mapClause(it, key, i); });
@@ -570,50 +686,106 @@
       clauses: clauses
     });
     checked[key] = {};
+    maskMaps[key] = map || {};
     switchProject(key);
   }
 
   function closeModal() { var m = $('uploadModal'); if (m) m.hidden = true; }
 
-  async function runExtract() {
-    var errBox = $('upError');
-    errBox.hidden = true; errBox.textContent = '';
+  async function readInput() {
     var fileInput = $('upFile');
     var file = fileInput.files && fileInput.files[0];
     var filename, text;
+    setStep(1);
+    if (file) {
+      filename = file.name;
+      var ext = (filename.split('.').pop() || '').toLowerCase();
+      var buf = await file.arrayBuffer();
+      if (ext === 'txt' || ext === 'md') text = new TextDecoder('utf-8').decode(buf);
+      else if (ext === 'docx') text = await parseDocx(buf);
+      else if (ext === 'pdf') text = await parsePdf(buf);
+      else throw new Error('不支持的格式 .' + ext + '，请直接粘贴文本');
+    } else {
+      text = $('upPaste').value || '';
+      filename = '粘贴文本';
+    }
+    if (!text.trim()) throw new Error('文件为空或粘贴内容为空');
+    return { text: text, filename: filename, isFile: !!file };
+  }
+
+  /* 本地初筛：完全在浏览器内，不发任何网络请求 */
+  async function runLocalScreening() {
+    var errBox = $('upError'); errBox.hidden = true; errBox.textContent = '';
     try {
-      setStep(1);
-      if (file) {
-        filename = file.name;
-        var ext = (filename.split('.').pop() || '').toLowerCase();
-        var buf = await file.arrayBuffer();
-        if (ext === 'txt' || ext === 'md') text = new TextDecoder('utf-8').decode(buf);
-        else if (ext === 'docx') text = await parseDocx(buf);
-        else if (ext === 'pdf') text = await parsePdf(buf);
-        else throw new Error('不支持的格式 .' + ext + '，请直接粘贴文本');
-      } else {
-        text = $('upPaste').value || '';
-        filename = '粘贴文本';
-      }
-      if (!text.trim()) throw new Error('文件为空或粘贴内容为空');
+      var inp = await readInput();
       setStep(2);
-      var cands = pickClient(text);
+      var cands = pickClient(inp.text);
+      if (!cands.length) throw new Error('未筛出候选条款，请粘贴含资格/保证金/否决等关键内容的章节');
+      setStep(4);
+      addLocalProject(cands, inp.filename);
+      setStep(5);
+      setTimeout(closeModal, 500);
+      toast('本地初筛完成：' + cands.length + ' 条（未调用 AI，请逐条人工核对）');
+    } catch (e) {
+      upError(String(e && e.message || e));
+    }
+  }
+
+  /* AI 精析：准备脱敏 payload 并显示预览，不点确认绝不发请求 */
+  async function prepareAI() {
+    var errBox = $('upError'); errBox.hidden = true; errBox.textContent = '';
+    try {
+      var inp = await readInput();
+      setStep(2);
+      var cands = pickClient(inp.text);
       if (!cands.length) throw new Error('未筛出候选条款，请粘贴含资格/保证金/否决等关键内容的章节');
       var payload = buildPayload(cands);
-      setStep(3);
+      var masked = desensitize(payload.text);
+      pendingSend = {
+        text: masked.text, map: masked.map, count: masked.count,
+        filename: inp.filename,
+        sendFilename: inp.isFile ? '招标文件（已脱敏）' : '粘贴文本',
+        truncated: payload.truncated
+      };
+      showPreview(masked.text, masked.count, masked.text.length);
+    } catch (e) {
+      var msg = String(e && e.message || e);
+      if (location.protocol === 'file:' && /fetch|network|load/i.test(msg)) {
+        msg = '当前为本地 file:// 模式，无法调用 AI 接口；请部署后使用，或直接浏览预置项目。';
+      }
+      upError(msg);
+    }
+  }
+
+  /* 确认发送：调 SCF，返回后本地还原脱敏占位符 */
+  async function doSend() {
+    if (!pendingSend) return;
+    var p = pendingSend;
+    var errBox = $('upError'); errBox.hidden = true; errBox.textContent = '';
+    $('upPreview').hidden = true;
+    setStep(3);
+    try {
       var res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: payload.text, filename: filename })
+        body: JSON.stringify({ text: p.text, filename: p.sendFilename })
       });
       var data = await res.json().catch(function () { return null; });
       if (!res.ok || !data || !data.ok) {
         var d = data && data.detail ? data.detail : ('HTTP ' + res.status);
         throw new Error((data && data.error ? data.error + '：' : '') + d);
       }
+      data.clauses = (data.clauses || []).map(function (it) {
+        var o = {};
+        Object.keys(it).forEach(function (k) {
+          o[k] = typeof it[k] === 'string' ? restoreMasked(it[k], p.map) : it[k];
+        });
+        return o;
+      });
       setStep(4);
-      addUploadedProject(data, filename, payload.truncated);
+      addUploadedProject(data, p.filename, p.truncated, p.map);
       setStep(5);
+      pendingSend = null;
       setTimeout(closeModal, 500);
       toast('已生成自查表：' + data.clauseCount + ' 条' +
         (data.warnings && data.warnings.length ? '（' + data.warnings.length + ' 条提示）' : ''));
@@ -626,7 +798,14 @@
         msg = '当前离线，AI 抽取需要联网；预置条款仍可浏览';
       }
       upError(msg);
+      hidePreview();
+      pendingSend = null;
     }
+  }
+
+  function onExtractClick() {
+    if (upMode === 'local') runLocalScreening();
+    else prepareAI();
   }
 
   function wireUpload() {
@@ -638,14 +817,33 @@
       if (f) { fn.textContent = '已选择：' + f.name; fn.hidden = false; }
       else { fn.textContent = ''; fn.hidden = true; }
     }
+    function setMode(m) {
+      upMode = m;
+      $('modeAi').classList.toggle('active', m === 'ai');
+      $('modeLocal').classList.toggle('active', m === 'local');
+      $('modeAi').setAttribute('aria-checked', String(m === 'ai'));
+      $('modeLocal').setAttribute('aria-checked', String(m === 'local'));
+      $('btnExtract').textContent = m === 'local' ? '开始本地初筛' : '开始抽取';
+      $('upPrivacyText').textContent = m === 'local'
+        ? '本地初筛完全在浏览器内完成，不发送任何网络请求，断网也可用；结果请逐条人工核对。'
+        : '文本经本地脱敏后发送到 AI 网关用于抽取；发送前会显示脱敏预览，需你确认。请勿上传含个人敏感信息的文件。';
+      pendingSend = null;
+      hidePreview();
+    }
     btn.addEventListener('click', function () {
       modal.hidden = false;
       setStep(0);
+      pendingSend = null;
+      hidePreview();
       var eb = $('upError'); eb.hidden = true; eb.textContent = '';
     });
     $('btnCloseUpload').addEventListener('click', closeModal);
     modal.addEventListener('click', function (e) { if (e.target === modal) closeModal(); });
-    $('btnExtract').addEventListener('click', runExtract);
+    $('btnExtract').addEventListener('click', onExtractClick);
+    $('modeAi').addEventListener('click', function () { setMode('ai'); });
+    $('modeLocal').addEventListener('click', function () { setMode('local'); });
+    $('btnConfirmSend').addEventListener('click', doSend);
+    $('btnCancelSend').addEventListener('click', function () { pendingSend = null; hidePreview(); setStep(0); });
     fi.addEventListener('change', function () {
       var f = this.files && this.files[0];
       showFile(f);
@@ -670,6 +868,7 @@
         if (f) { fi.files = e.dataTransfer.files; showFile(f); $('upPaste').value = ''; }
       });
     }
+    setMode('ai');
   }
 
   function wireExportMenu() {
@@ -737,6 +936,7 @@
     $('btnJson').addEventListener('click', exportJSON);
     $('btnCsv').addEventListener('click', exportCSV);
     $('btnMd').addEventListener('click', copyMarkdown);
+    $('btnClearData').addEventListener('click', clearLocalData);
     wireUpload();
     wireExportMenu();
     initPWA();

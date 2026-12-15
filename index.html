@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="标前自查官：面向一人公司（OPC）与小微团队的招标文件废标风险 AI 预检，每条都带原文出处。">
-<title>标前自查官 · 面向一人公司（OPC）的投标废标风险 AI 预检</title>
+<meta name="description" content="标前自查官：面向一人公司（OPC）与小微团队的隐私优先投标可行性 AI 预检，本地脱敏、可离线初筛，每条都带原文出处。">
+<title>标前自查官 · 面向一人公司（OPC）的投标可行性 AI 预检</title>
 <link rel="stylesheet" href="styles.css">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#1F5FA8">
@@ -103,31 +103,52 @@
     <p class="fineprint source-note" id="sourceNote">数据来源：由百度搭子从两份政府采购招标文件中自动抽取，共 184 条。</p>
     <p class="fineprint" id="substantiveNote">「实质性」为合规判定标记（依据原文"实质性/否决/无效"等后果表述认定），招标文件原文中并无 ★/▲ 符号。</p>
     <p class="fineprint" id="pageNote">出处页：DOCX 无固定分页，条款级页码无法确认，一律记 null，以章节/条款号定位。</p>
+    <div class="footer-privacy no-print">
+      <p class="fineprint">本机数据（勾选记录、上传生成的项目、脱敏映射）只存在你的浏览器里，不会上传到服务器。</p>
+      <button class="btn ghost" id="btnClearData" type="button"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M6 7l1 13a1 1 0 001 1h8a1 1 0 001-1l1-13"/></svg>清除本机数据</button>
+    </div>
   </div>
 </footer>
 
 <div id="uploadModal" class="modal-overlay" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="upTitle">
-    <h3 id="upTitle"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4l4 4"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>上传招标文件 · AI 抽取条款</h3>
-    <p class="privacy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg><span>文本会发送到 AI 网关用于抽取，请勿上传含个人敏感信息的文件。</span></p>
-    <div class="dropzone" id="dropZone" role="button" tabindex="0" aria-label="选择或拖拽招标文件">
-      <svg class="up" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4l4 4"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>
-      <span class="dz-title">点击选择或拖拽文件到此处</span>
-      <span class="dz-hint">支持 .txt / .md / .docx / .pdf，解析在浏览器本地完成</span>
+    <h3 id="upTitle"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4l4 4"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>上传招标文件 · 抽取条款</h3>
+    <div class="up-mode" id="upMode" role="radiogroup" aria-label="抽取模式">
+      <button type="button" class="up-mode-btn active" id="modeAi" role="radio" aria-checked="true"><b>AI 精析</b><small>本地脱敏 → 发送预览 → 联网抽取</small></button>
+      <button type="button" class="up-mode-btn" id="modeLocal" role="radio" aria-checked="false"><b>本地初筛</b><small>不联网 · 浏览器内规则判定</small></button>
     </div>
-    <input type="file" id="upFile" accept=".txt,.md,.docx,.pdf" aria-label="选择招标文件" tabindex="-1">
-    <div class="up-filename" id="upFileName" hidden></div>
-    <p class="up-hint">解析失败或不支持的格式可直接粘贴文本。</p>
-    <label class="up-paste-label" for="upPaste">或直接粘贴招标文件文本（≤60000 字符）</label>
-    <textarea id="upPaste" rows="5" placeholder="粘贴招标文件文本…" aria-label="粘贴招标文件文本"></textarea>
+    <div id="upInputArea">
+      <p class="privacy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg><span id="upPrivacyText">文本经本地脱敏后发送到 AI 网关用于抽取；发送前会显示脱敏预览，需你确认。请勿上传含个人敏感信息的文件。</span></p>
+      <div class="dropzone" id="dropZone" role="button" tabindex="0" aria-label="选择或拖拽招标文件">
+        <svg class="up" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L8 8m4-4l4 4"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></svg>
+        <span class="dz-title">点击选择或拖拽文件到此处</span>
+        <span class="dz-hint">支持 .txt / .md / .docx / .pdf，解析在浏览器本地完成</span>
+      </div>
+      <input type="file" id="upFile" accept=".txt,.md,.docx,.pdf" aria-label="选择招标文件" tabindex="-1">
+      <div class="up-filename" id="upFileName" hidden></div>
+      <p class="up-hint">解析失败或不支持的格式可直接粘贴文本。</p>
+      <label class="up-paste-label" for="upPaste">或直接粘贴招标文件文本（≤60000 字符）</label>
+      <textarea id="upPaste" rows="5" placeholder="粘贴招标文件文本…" aria-label="粘贴招标文件文本"></textarea>
+    </div>
     <ol id="upSteps" class="up-steps" aria-label="抽取进度">
       <li>读取文件</li>
       <li>抽取候选条款</li>
       <li>AI 分析中</li>
       <li>生成自查表</li>
     </ol>
+    <div id="upPreview" class="up-preview" hidden>
+      <p class="up-preview-sum" id="upPreviewSum"></p>
+      <details class="up-preview-details" open>
+        <summary>查看即将发送的脱敏文本</summary>
+        <pre id="upPreviewText"></pre>
+      </details>
+      <div class="up-actions">
+        <button class="btn primary" id="btnConfirmSend" type="button">确认发送</button>
+        <button class="btn ghost" id="btnCancelSend" type="button">取消</button>
+      </div>
+    </div>
     <div id="upError" class="up-error" role="alert" hidden></div>
-    <div class="up-actions">
+    <div class="up-actions" id="upActions">
       <button class="btn primary" id="btnExtract" type="button">开始抽取</button>
       <button class="btn ghost" id="btnCloseUpload" type="button">关闭</button>
     </div>

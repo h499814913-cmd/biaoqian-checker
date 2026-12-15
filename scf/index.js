@@ -131,8 +131,8 @@ async function callOnce(env, batchText) {
       signal: ctrl.signal,
     });
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new Error('gateway_http_' + res.status + ': ' + body.slice(0, 160));
+      await res.text().catch(() => '');
+      throw new Error('gateway_http_' + res.status);
     }
     const data = await res.json();
     const ch0 = data && data.choices && data.choices[0];
@@ -140,8 +140,7 @@ async function callOnce(env, batchText) {
     const content = msg ? String(msg.content || '') : '';
     if (!content) {
       throw new Error('empty_content finish=' + (ch0 && ch0.finish_reason) +
-        ' keys=' + (msg ? Object.keys(msg).join(',') : 'no-msg') +
-        ' raw=' + JSON.stringify(data).slice(0, 240));
+        ' keys=' + (msg ? Object.keys(msg).join(',') : 'no-msg'));
     }
     return content;
   } finally {
@@ -280,12 +279,12 @@ async function runExtract(text, filename, env) {
       batchErrors++;
       const msg = String(e && e.message || e);
       if (/abort/i.test(msg)) warnings.push('第 ' + (i + 1) + ' 批调用超时');
-      else warnings.push('第 ' + (i + 1) + ' 批网关错误：' + msg.slice(0, 300));
+      else warnings.push('第 ' + (i + 1) + ' 批网关错误（' + msg.slice(0, 40) + '）');
       continue;
     }
     let arr;
     try { arr = parseArray(content); }
-    catch (e) { batchErrors++; warnings.push('第 ' + (i + 1) + ' 批输出非JSON(len=' + String(content).length + ')：' + String(content).slice(0, 200)); continue; }
+    catch (e) { batchErrors++; warnings.push('第 ' + (i + 1) + ' 批输出非JSON(len=' + String(content).length + ')'); continue; }
     for (const it of arr) {
       const c = sanitize(it, cleanText, normFull);
       if (!c) { dropped++; continue; }
@@ -362,6 +361,6 @@ exports.main_handler = async (event, context) => {
     const { status, payload } = await runExtract(text, filename, env);
     return resp(status, payload, cors);
   } catch (e) {
-    return resp(500, { ok: false, error: 'internal', detail: String(e && e.message || e).slice(0, 200) }, cors);
+    return resp(500, { ok: false, error: 'internal', detail: '服务端内部错误' }, cors);
   }
 };
