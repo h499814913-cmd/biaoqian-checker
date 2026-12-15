@@ -1,0 +1,7 @@
+{
+  "name": "biaoqian-extract-scf",
+  "version": "1.0.0",
+  "description": "标前自查官 AI 条款抽取（腾讯云 SCF Node.js 18/20 事件函数，函数 URL 触发）",
+  "main": "index.js",
+  "license": "MIT"
+}

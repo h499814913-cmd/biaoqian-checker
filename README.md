@@ -7,7 +7,7 @@
 
 ## 在线使用
 
-打开部署后的 URL 即可使用，无需安装、无需登录。预置项目为纯静态浏览；「上传招标文件 → AI 抽取」需要一个 EdgeOne Edge Function（`/api/extract`）与 AI 网关环境变量，见下文「AI 抽取后端」。
+打开部署后的 URL 即可使用，无需安装、无需登录。预置项目为纯静态浏览；「上传招标文件 → AI 抽取」需要一个抽取接口：EdgeOne Edge Function（`/api/extract`，短时预览）或腾讯云 SCF 函数 URL（长期公网），见下文「AI 抽取后端」与「怎么部署」。
 
 ## 功能
 
@@ -53,7 +53,10 @@ biaoqian-checker/
 ├── app.js                  # 全部交互逻辑 + 上传/解析/候选筛选/动态项目（原生 JS）
 ├── data.js                 # ★ 预置数据：184 条条款 + 项目信息 + 三件事 + 声明文案
 ├── build_data.py           # 数据生成脚本（从原始自查表 HTML 重新生成 data.js）
+├── api-config.js           # AI 抽取接口地址配置（留空＝同源 /api/extract；可指向 SCF 函数 URL）
 ├── functions/api/extract.js # EdgeOne Edge Function：POST /api/extract，AI 抽取 + 服务端双校验
+├── scf/index.js            # 腾讯云 SCF Node.js 事件函数版（同一套逻辑，函数 URL 永久公网，带 CORS）
+├── scf/package.json        # SCF 部署描述（无第三方依赖）
 ├── vendor/                 # 本地打包的解析库（不走 CDN）
 │   ├── jszip.min.js        # docx 解压
 │   ├── pdf.min.js          # pdf.js 主库
@@ -66,8 +69,8 @@ biaoqian-checker/
 `functions/api/extract.js` 按 EdgeOne Makers Edge Functions 约定导出 `onRequestPost(context)`，运行于 V8 边缘运行时（非 Node.js）。流程：
 
 1. 接收 `POST { text, filename? }`；校验 `text` 非空、长度 ≤ 60000 字符，超出返回 400。
-2. **规则预筛**：按章节标题切分 + 关键词（资格/资质/保证金/否决/废标/实质性/★/▲ 等）筛候选句段，保留章节名、去重、风险词段优先；每批 ≤ 4000 字符（在 20000 上限内取小值，控制单次生成时长以避免网关超时）、最多 3 批，超出部分按风险优先截取并在 `warnings` 说明。
-3. 调 OpenAI 兼容 `/chat/completions`（`temperature 0.1`、`max_tokens 2000`、要求只输出 JSON 数组）；瞬时 504/超时自动重试一次，输出被截断时抢救其中完整的条款对象。
+2. **规则预筛**：按章节标题切分 + 关键词（资格/资质/保证金/否决/废标/实质性/★/▲ 等）筛候选句段，保留章节名、去重、风险词段优先；每批 ≤ 3500 字符（在 20000 上限内取小值，控制单次生成时长以避免网关超时）、最多 3 批，超出部分按风险优先截取并在 `warnings` 说明。
+3. 调 OpenAI 兼容 `/chat/completions`（`temperature 0.1`、`max_tokens 2500`、每批限 12 条、要求只输出 JSON 数组）；瞬时 504/空响应退避重试一次，输出被截断时抢救其中完整的条款对象。
 4. **服务端双校验（不信任模型）**：① `source_quote` 去空白后必须是原文子串，否则丢弃；② `risk_level` 服务端重算——引用/所在段落含「否决/无效/废标/取消资格/不予受理/不得参加」或 `is_starred` → red，明确「加分」→ green，否则 yellow。
 5. 合并去重，返回 `{ ok, filename, clauseCount, clauses, warnings }`；失败返回结构化 `{ ok:false, error, detail }`（缺 key / 超时 / 模型错误 / 无有效条款），不崩溃。
 
@@ -80,6 +83,8 @@ biaoqian-checker/
 | `AI_GATEWAY_MODEL` | 抽取所用模型标识 |
 
 这三个值在 EdgeOne Makers 控制台的环境变量中配置；代码与文档只引用变量名，不含任何取值。本地 `makers dev / deploy` 默认会把网关密钥同步进 `.env`，如需避免落盘可加 `--skip-ai-gateway-sync --skip-env-sync`（`.env` 已在 `.gitignore` 中）。
+
+`scf/index.js` 是同一套逻辑的**腾讯云 SCF Node.js 18/20 事件函数版**（`exports.main_handler = async (event, context)`），从 `process.env` 读取同名变量，返回 `{ statusCode, headers, body }`；带 CORS（OPTIONS 返回 204；默认允许来源 `https://h499814913-cmd.github.io`，可用环境变量 `ALLOW_ORIGIN` 覆盖，支持逗号分隔多个来源，另放行 localhost 便于调试）；请求体 ≤ 约 100KB、空 body 返回 400、异常返回结构化错误 JSON。部署见「怎么部署 · 方案 B」。
 
 ## 怎么改条款数据
 
@@ -122,9 +127,11 @@ window.BIAOQIAN_DATA = {
 
 ## 怎么部署
 
-任何静态托管均可（EdgeOne Makers、GitHub Pages、Netlify、Vercel、对象存储…），无需构建步骤，站点根目录即本目录。
+前端是纯静态、零构建，任何静态托管均可；抽取接口二选一。
 
-EdgeOne Makers（本项目所用）：
+### 方案 A：EdgeOne Makers（短时预览）
+
+站点 + `functions/api/extract.js` 一起部署，`/api/extract` 同源可用，`api-config.js` 留空即可。
 
 ```bash
 npm install -g edgeone@1.7.3   # 或 npx -y edgeone@1.7.3
@@ -134,7 +141,18 @@ edgeone makers deploy --json --skip-ai-gateway-sync   # 已登录；避免把网
 edgeone makers deploy --anonymous --json
 ```
 
-部署后站点根目录即本目录，`functions/` 会被自动打包为边缘函数，`/api/extract` 随站点一同上线。AI 网关环境变量需先在控制台配置。
+AI 网关环境变量需先在控制台配置。**注意**：EdgeOne 默认域名的预览链接带 3 小时鉴权（eo_token cookie），不适合当长期提交链接；长期公网请用方案 B。
+
+### 方案 B：GitHub Pages + 腾讯云 SCF 函数 URL（长期公网，推荐提交用）
+
+1. **前端上 GitHub Pages**：仓库 Settings → Pages → Deploy from a branch → `main` / `(root)`，得到 `https://h499814913-cmd.github.io/biaoqian-checker/`。
+2. **创建 SCF 函数**：腾讯云控制台 → 云函数 SCF → 新建「事件函数」，运行时 **Node.js 18.15（或 20）**，上传 `scf-extract.zip`（内含 `index.js` + `package.json`，无第三方依赖），执行方法 `index.main_handler`；内存 ≥ 256MB，**执行超时 ≥ 90 秒**（分批 + 重试实测 30–70s）。
+3. **开启函数 URL 触发器**：鉴权类型选「免鉴权 / NONE」（公网可访问），请求方法允许 POST 与 OPTIONS（或 ANY），得到**永久公网函数 URL**。CORS 头由函数自身返回。
+4. **配置环境变量**（函数配置 → 环境变量，值不入库）：`AI_GATEWAY_API_KEY`、`AI_GATEWAY_BASE_URL`、`AI_GATEWAY_MODEL`；可选 `ALLOW_ORIGIN`（默认 `https://h499814913-cmd.github.io`，可逗号分隔多个）。
+5. **前端指向 SCF**：把 `api-config.js` 改为 `window.BIAOQIAN_API_URL = '<你的函数 URL>';`，commit + push，Pages 自动更新。
+6. **验证**：`curl -i -X OPTIONS <函数URL>` 应返回 204 + `Access-Control-Allow-*` 头；`curl -X POST <函数URL> -H 'Content-Type: application/json' -d '{"text":"投标人须具备安全生产许可证，否则否决其投标。"}'` 应返回 `ok:true` 与条款。
+
+两套后端逻辑一致（预筛/分批/双校验/结构化错误），切换只改 `api-config.js`，其余功能不变。
 
 ## 边界声明
 

@@ -16,6 +16,7 @@
   var LS_PROJ = 'bq.proj';
   var LS_CHECK = 'bq.checked.';
   var CHUNK = 30;
+  var API_URL = window.BIAOQIAN_API_URL || '/api/extract';
 
   var state = {
     proj: null,
@@ -582,7 +583,7 @@
       if (!cands.length) throw new Error('未筛出候选条款，请粘贴含资格/保证金/否决等关键内容的章节');
       var payload = buildPayload(cands);
       setStep(3);
-      var res = await fetch('/api/extract', {
+      var res = await fetch(API_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: payload.text, filename: filename })
