@@ -1165,8 +1165,30 @@
     });
   }
 
+  /* ---------- 品牌恢复：宿主平台可能覆盖 title/favicon，运行时恢复为自有品牌 ---------- */
+  var BRAND_TITLE = '标前自查官 · 面向一人公司（OPC）的投标可行性 AI 预检与补正助手';
+  var BRAND_ICON = 'icons/icon-192.png';
+  function restoreBrand() {
+    if (document.title !== BRAND_TITLE) document.title = BRAND_TITLE;
+    var link = document.querySelector('link[rel="icon"]');
+    if (!link) { link = document.createElement('link'); link.rel = 'icon'; document.head.appendChild(link); }
+    if (link.getAttribute('href') !== BRAND_ICON) link.setAttribute('href', BRAND_ICON);
+    var ati = document.querySelector('link[rel="apple-touch-icon"]');
+    if (!ati) { ati = document.createElement('link'); ati.rel = 'apple-touch-icon'; document.head.appendChild(ati); }
+    if (ati.getAttribute('href') !== BRAND_ICON) ati.setAttribute('href', BRAND_ICON);
+  }
+  function watchBrand() {
+    restoreBrand();
+    window.addEventListener('load', restoreBrand);
+    try {
+      var mo = new MutationObserver(function () { restoreBrand(); });
+      mo.observe(document.head, { childList: true, subtree: true, characterData: true });
+    } catch (e) { /* 静默 */ }
+  }
+
   /* ---------- init ---------- */
   function init() {
+    watchBrand();
     var saved = lsGet(LS_PROJ, DATA.projects[0].key);
     state.proj = DATA.projects.some(function (p) { return p.key === saved; })
       ? saved : DATA.projects[0].key;
