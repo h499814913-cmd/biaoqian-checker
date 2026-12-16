@@ -162,8 +162,8 @@ AI 网关环境变量需先在控制台配置。**注意**：EdgeOne 默认域�
 ## PWA（可安装 / 离线）
 
 - **安装**：Chrome/Edge 打开站点后点地址栏右侧「安装」图标（或菜单 → 安装应用）；页面 header 的「安装应用」按钮仅在浏览器触发 `beforeinstallprompt` 时显示。iOS Safari：分享 → 添加到主屏幕。
-- **离线范围**：Service Worker（`sw.js`，缓存名 `biaoqian-v5`）预缓存全部静态资源（页面/样式/脚本/数据/manifest/vendor 解析库/图标）。断网时仍可打开页面、浏览预置 184 条条款、筛选/搜索/勾选/导出；**AI 抽取需联网**（跨域 SCF 请求不缓存、直接网络），离线时上传弹窗提示「当前离线，AI 抽取需要联网；预置条款仍可浏览」。
-- **更新缓存**：静态资源变更后把 `sw.js` 顶部 `CACHE_NAME` 递增（如 `biaoqian-v6`）并 commit+push；新 SW 安装后 `skipWaiting`＋`clients.claim` 立即接管并清理旧缓存。
+- **离线范围**：Service Worker（`sw.js`，缓存名 `biaoqian-v6`）预缓存全部静态资源（页面/样式/脚本/数据/manifest/vendor 解析库/图标）。断网时仍可打开页面、浏览预置 184 条条款、筛选/搜索/勾选/导出；**AI 抽取需联网**（跨域 SCF 请求不缓存、直接网络），离线时上传弹窗提示「当前离线，AI 抽取需要联网；预置条款仍可浏览」。
+- **更新缓存**：静态资源变更后把 `sw.js` 顶部 `CACHE_NAME` 递增（如 `biaoqian-v7`）并 commit+push；新 SW 安装后 `skipWaiting`＋`clients.claim` 立即接管并清理旧缓存。
 - **子路径**：所有资源路径相对（站点在 `/biaoqian-checker/` 子路径），SW 作用域自动适配；`file://` 下不注册 SW。
 
 ## 边界声明

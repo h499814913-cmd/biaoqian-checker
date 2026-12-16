@@ -319,7 +319,7 @@ const MAX_ASSESS_CLAUSES = 10;   // DeepSeek 实测：10 条稳定，12+ 条输�
 const ASSESS_GROUPS = [
   { key: 'price', re: /报价|最高投标限价|招标控制价|限价/ },
   { key: 'bond', re: /承诺函|保证金|担保/ },
-  { key: 'qual', re: /资质|资格|总承包/ },
+  { key: 'qual', re: /资质|总承包|资质等级/ },
   { key: 'person', re: /项目经理|建造师|安全员|B证|安全生产考核/ },
   { key: 'perf', re: /业绩|类似工程|类似项目/ },
   { key: 'time', re: /投标有效期|工期|日历天|竣工/ },
